@@ -273,7 +273,7 @@ static void dump_ber(float cber)
     count += 1;
     if (cber < min) min = cber;
     if (cber > max) max = cber;
-    log_info("BER: %f, avg: %f, min: %f, max: %f", cber, sum / count, min, max);
+    log_info("BER: %f, avg: %f, min: %f, max: %f", (double)cber, (double)(sum / count), (double)min, (double)max);
 }
 
 static void done_signal(state_t *st)
@@ -328,15 +328,15 @@ static void callback(const nrsc5_event_t *evt, void *opaque)
         break;
     case NRSC5_EVENT_AGC:
         if (evt->agc.is_final)
-            log_info("Best gain: %.1f dB, Peak amplitude: %.1f dBFS", evt->agc.gain_db, evt->agc.peak_dbfs);
+            log_info("Best gain: %.1f dB, Peak amplitude: %.1f dBFS", (double)evt->agc.gain_db, (double)evt->agc.peak_dbfs);
         else
-            log_debug("Gain: %.1f dB, Peak amplitude: %.1f dBFS", evt->agc.gain_db, evt->agc.peak_dbfs);
+            log_debug("Gain: %.1f dB, Peak amplitude: %.1f dBFS", (double)evt->agc.gain_db, (double)evt->agc.peak_dbfs);
         break;
     case NRSC5_EVENT_BER:
         dump_ber(evt->ber.cber);
         break;
     case NRSC5_EVENT_MER:
-        log_info("MER: %.1f dB (lower), %.1f dB (upper)", evt->mer.lower, evt->mer.upper);
+        log_info("MER: %.1f dB (lower), %.1f dB (upper)", (double)evt->mer.lower, (double)evt->mer.upper);
         break;
     case NRSC5_EVENT_IQ:
         if (st->iq_file)
@@ -356,7 +356,7 @@ static void callback(const nrsc5_event_t *evt, void *opaque)
                 st->audio_packets_valid++;
 
             if (st->audio_packets_valid >= 32) {
-                log_info("Audio bit rate: %.1f kbps", (float)st->audio_bytes * 8 * NRSC5_SAMPLE_RATE_AUDIO / NRSC5_AUDIO_FRAME_SAMPLES / st->audio_packets_valid / 1000);
+                log_info("Audio bit rate: %.1f kbps", (double)st->audio_bytes * 8 * NRSC5_SAMPLE_RATE_AUDIO / NRSC5_AUDIO_FRAME_SAMPLES / st->audio_packets_valid / 1000);
                 st->audio_packets_valid = 0;
                 st->audio_bytes = 0;
             }
@@ -374,7 +374,7 @@ static void callback(const nrsc5_event_t *evt, void *opaque)
         break;
     case NRSC5_EVENT_SYNC:
         log_info("Synchronized");
-        log_info("Frequency offset: %.0f Hz", evt->sync.freq_offset);
+        log_info("Frequency offset: %.0f Hz", (double)evt->sync.freq_offset);
         log_info("Primary service mode: %d", evt->sync.psmi);
         if (evt->sync.pli != -1)
         {
@@ -482,7 +482,7 @@ static void callback(const nrsc5_event_t *evt, void *opaque)
         log_info("Message: %s", evt->station_message.message);
         break;
     case NRSC5_EVENT_STATION_LOCATION:
-        log_info("Station location: %.4f, %.4f, %dm", evt->station_location.latitude, evt->station_location.longitude, evt->station_location.altitude);
+        log_info("Station location: %.4f, %.4f, %dm", (double)evt->station_location.latitude, (double)evt->station_location.longitude, evt->station_location.altitude);
         break;
     case NRSC5_EVENT_AUDIO_SERVICE_DESCRIPTOR:
         nrsc5_program_type_name(evt->asd.type, &name);
@@ -567,10 +567,10 @@ static void callback(const nrsc5_event_t *evt, void *opaque)
                  evt->here_image.n1,
                  evt->here_image.n2,
                  time_str,
-                 evt->here_image.latitude1,
-                 evt->here_image.longitude1,
-                 evt->here_image.latitude2,
-                 evt->here_image.longitude2,
+                 (double)evt->here_image.latitude1,
+                 (double)evt->here_image.longitude1,
+                 (double)evt->here_image.latitude2,
+                 (double)evt->here_image.longitude2,
                  evt->here_image.name,
                  evt->here_image.size);
         break;

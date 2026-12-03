@@ -1059,19 +1059,143 @@ static void interp_pilots_fm(sync_t *st, const ref_est_t *refs, int side)
     }
 }
 
-// Equalize one sideband of the buffered block and replace its data samples in
-// prev_buffer with soft bits (I and Q LLRs), weighted by the channel state of
-// each bin and symbol.
-static void equalize_sideband_fm(sync_t *st, const ref_est_t *refs, int side, eq_stats_t *stats)
+// Weights of the 5x5 (frequency x time) decision-directed smoothing kernel
+static const float dd_w[5] = { 0.4f, 0.8f, 1.0f, 0.8f, 0.4f };
+
+// tanh(x), saturated to exactly +/-1 beyond |x| = 5 (tanh(5) = 0.9999) so the
+// call is skipped for confident decisions.
+static inline float tanh_sat(float x)
+{
+    if (x >= 5.0f)
+        return 1.0f;
+    if (x <= -5.0f)
+        return -1.0f;
+    return tanhf(x);
+}
+
+// Decision-directed residuals of every bin of one sideband (into eq.num and
+// eq.den, relative to the interpolated estimate and in its derotated frame):
+// each data sample is compared with its soft QPSK decision, weighted by how
+// confident that decision is. Reference bins only carry their own weight.
+static void dd_residuals_fm(sync_t *st, const ref_est_t *refs, int side)
 {
     int ppb = refs->num_per_band - 1;
     int bin0 = sb_first_bin(side, ppb);
 
-    interp_pilots_fm(st, refs, side);
+    for (int p = 0; p <= ppb; p++)
+    {
+        float ref_w = 0.5f / st->ref_noise_var[sb_ref(side, ppb, p)];
+        for (int n = 0; n < BLKSZ; n++)
+        {
+            st->eq.num[p * PARTITION_WIDTH_FM][n] = 0;
+            st->eq.den[p * PARTITION_WIDTH_FM][n] = ref_w;
+        }
+    }
 
     for (int p = 0; p < ppb; p++)
     {
         partition_noise_t pn;
+        partition_noise_fm(st, refs, side, p, &pn);
+
+        for (int k = 1; k < PARTITION_WIDTH_FM; k++)
+        {
+            int idx = p * PARTITION_WIDTH_FM + k;
+            float base_s2 = fmaxf(st->eq.ref_s2[idx], pn.bin_s2[k]);
+            float complex derot = conjf(st->eq.rot[idx]);
+
+            for (int n = 0; n < BLKSZ; n++)
+            {
+                if (!refs->ok[n])
+                {
+                    st->eq.num[idx][n] = 0;
+                    st->eq.den[idx][n] = 0;
+                    continue;
+                }
+
+                float inv_s2 = eff_inv_sigma2(base_s2, pn.sym_err[n], pn.ref_s2);
+                float complex h = st->eq.h[idx][n];
+                float complex y = qpsk_rot(st->prev_buffer[bin0 + idx][n]);
+                float complex z = y * conjf(h);
+                float complex s = CMPLXF(tanh_sat(crealf(z) * inv_s2), tanh_sat(cimagf(z) * inv_s2));
+                // y * conj(s) is about 2 h for a confident decision (|s|^2 = 2)
+                float wt = 0.5f * normf(s) * 0.5f * inv_s2;
+
+                st->eq.num[idx][n] = (y * conjf(s) - 2.0f * h) * derot * wt;
+                st->eq.den[idx][n] = 2.0f * wt;
+            }
+        }
+    }
+}
+
+// Smooth one row of the residual grid over time with the dd_w kernel.
+static void smooth_time_row_fm(const float complex num[BLKSZ], const float den[BLKSZ],
+                               float complex out_num[BLKSZ], float out_den[BLKSZ])
+{
+    for (int n = 0; n < BLKSZ; n++)
+    {
+        out_num[n] = 0;
+        out_den[n] = 0;
+        for (int dt = -2; dt <= 2; dt++)
+        {
+            if (n + dt >= 0 && n + dt < BLKSZ)
+            {
+                out_num[n] += dd_w[dt + 2] * num[n + dt];
+                out_den[n] += dd_w[dt + 2] * den[n + dt];
+            }
+        }
+    }
+}
+
+// Refine the channel estimate of data bin idx from the residuals around it: a
+// 5x5 weighted average that leaves out the bin's own residual, shrunk toward
+// the interpolated estimate (prior variance 12% of its power).
+static void dd_refine_bin_fm(sync_t *st, int idx, int num_bins)
+{
+    int f_lo = (idx >= 2) ? -2 : -idx;
+    int f_hi = (idx + 2 < num_bins) ? 2 : num_bins - 1 - idx;
+
+    for (int n = 0; n < BLKSZ; n++)
+    {
+        float complex num = -st->eq.num[idx][n];
+        float den = -st->eq.den[idx][n];
+        float complex h = st->eq.h[idx][n];
+        float prior = 0.12f * normf(h);
+
+        for (int df = f_lo; df <= f_hi; df++)
+        {
+            num += dd_w[df + 2] * st->eq.tnum[idx + df][n];
+            den += dd_w[df + 2] * st->eq.tden[idx + df][n];
+        }
+
+        if (prior > 0)
+        {
+            float inv = 1.0f / (1.0f / prior + fmaxf(den, 0.0f));
+            st->eq.h[idx][n] = h + num * inv * st->eq.rot[idx];
+        }
+    }
+}
+
+// Equalize one sideband of the buffered block and replace its data samples in
+// prev_buffer with soft bits (I and Q LLRs), weighted by the channel state of
+// each bin and symbol. The pilot-interpolated channel estimate is refined with
+// soft decision-directed residuals of the surrounding data bins.
+static void equalize_sideband_fm(sync_t *st, const ref_est_t *refs, int side, eq_stats_t *stats)
+{
+    int ppb = refs->num_per_band - 1;
+    int num_bins = ppb * PARTITION_WIDTH_FM + 1;
+    int bin0 = sb_first_bin(side, ppb);
+
+    interp_pilots_fm(st, refs, side);
+    dd_residuals_fm(st, refs, side);
+    for (int idx = 0; idx < num_bins; idx++)
+        smooth_time_row_fm(st->eq.num[idx], st->eq.den[idx], st->eq.tnum[idx], st->eq.tden[idx]);
+
+    for (int p = 0; p < ppb; p++)
+    {
+        partition_noise_t pn;
+
+        for (int k = 1; k < PARTITION_WIDTH_FM; k++)
+            dd_refine_bin_fm(st, p * PARTITION_WIDTH_FM + k, num_bins);
         partition_noise_fm(st, refs, side, p, &pn);
 
         for (int k = 1; k < PARTITION_WIDTH_FM; k++)

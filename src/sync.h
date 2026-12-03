@@ -36,13 +36,17 @@ typedef struct
     } cfo_search;
 
     // Equalizer scratch for one sideband: channel estimate of every bin, the
-    // phase ramp removed before interpolating, and the reference noise
-    // interpolated to every bin.
+    // phase ramp removed before interpolating, the reference noise interpolated
+    // to every bin, and the decision-directed residuals (raw and time-smoothed).
     struct
     {
         float complex h[MAX_SB_BINS][BLKSZ];
         float complex rot[MAX_SB_BINS];
         float ref_s2[MAX_SB_BINS];
+        float complex num[MAX_SB_BINS][BLKSZ];
+        float den[MAX_SB_BINS][BLKSZ];
+        float complex tnum[MAX_SB_BINS][BLKSZ];
+        float tden[MAX_SB_BINS][BLKSZ];
     } eq;
 
     unsigned int idx;

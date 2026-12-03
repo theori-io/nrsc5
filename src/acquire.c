@@ -258,6 +258,33 @@ static float find_cp_peak_fm(acquire_t *st, int *best_i, float complex *best_v)
     return 0.5f * sqrtf(max_mag);
 }
 
+// Sync asks for this check when the MER collapses. If the cyclic-prefix peak
+// has clearly moved away from the tracked position (e.g. after dropped IQ
+// samples), restart acquisition at the new symbol timing.
+static void check_timing_slip_fm(acquire_t *st, int *samperr, float *angle)
+{
+    int best_i;
+    float complex best_v, lb, ub;
+    float best_coh = find_cp_peak_fm(st, &best_i, &best_v);
+
+    cp_corr_fm(st, *samperr, &lb, &ub);
+    float cur_coh = fmaxf(cabsf(lb), cabsf(ub));
+
+    int dist = best_i - *samperr;
+    if (dist < 0)
+        dist = -dist;
+    if (dist > st->fftcp / 2)
+        dist = st->fftcp - dist;
+
+    if (dist > st->cp && best_coh > 0.35f && best_coh > 3.5f * cur_coh)
+    {
+        input_set_sync_state(st->input, SYNC_STATE_COARSE);
+        *samperr = best_i;
+        *angle = cargf(best_v);
+        st->prev_angle = *angle;
+    }
+}
+
 void acquire_process(acquire_t *st)
 {
     float complex max_v = 0, phase_increment;
@@ -276,13 +303,22 @@ void acquire_process(acquire_t *st)
 
     if (st->input->sync_state == SYNC_STATE_FINE)
     {
-        samperr = st->fftcp / 2 + st->input->sync.samperr;
+        int adj = st->input->sync.samperr;
+        if (st->mode == NRSC5_MODE_FM)
+            adj = clampi(adj, -st->cp / 2, st->cp / 2);
+        samperr = st->fftcp / 2 + adj;
         st->input->sync.samperr = 0;
 
         angle_diff = -st->input->sync.angle;
         st->input->sync.angle = 0;
         angle = st->prev_angle + angle_diff;
         st->prev_angle = angle;
+
+        if (st->mode == NRSC5_MODE_FM && st->input->sync.timing_check)
+        {
+            st->input->sync.timing_check = 0;
+            check_timing_slip_fm(st, &samperr, &angle);
+        }
     }
     else if (st->mode == NRSC5_MODE_FM)
     {

@@ -4,11 +4,30 @@
 
 #include <complex.h>
 
+#define MAX_PARTITIONS 14
+#define MAX_REFS_PER_BAND (MAX_PARTITIONS + 1)
+#define MAX_REFS (2 * MAX_REFS_PER_BAND)
+#define CFO_SEARCH_HALF (2 * PARTITION_WIDTH_FM)
+#define CFO_SEARCH_LEN (2 * CFO_SEARCH_HALF + 1)
+#define COARSE_SB_BINS (PM_PARTITIONS * PARTITION_WIDTH_FM + 2 * CFO_SEARCH_HALF + 1)
+
 typedef struct
 {
     struct input_t *input;
     float complex buffer[FFT_FM][BLKSZ];
+    float complex prev_buffer[FFT_FM][BLKSZ];
     float phases[FFT_FM][BLKSZ];
+
+    // Coarse CFO search scratch, per sideband: differential products over two
+    // blocks, and the pattern/RSID scores of every (CFO, block offset) candidate.
+    struct
+    {
+        float complex diff[COARSE_SB_BINS][2 * BLKSZ];
+        float mag[COARSE_SB_BINS][2 * BLKSZ];
+        float score[2][CFO_SEARCH_LEN][BLKSZ];
+        float rsid[2][CFO_SEARCH_LEN][BLKSZ];
+    } cfo_search;
+
     unsigned int idx;
     int psmi;
     int pli;
@@ -20,6 +39,19 @@ typedef struct
     unsigned int offset_history;
     int samperr;
     float angle;
+
+    int coarse_has_prev;
+    int coarse_prev_bc;
+    int coarse_prev_psmi;
+    int sample_adj;
+
+    float last_sync_coh;
+    int bad_sync_blocks;
+    int bad_p1_frames;
+    int bad_mer_blocks;
+    int timing_check;
+    int psmi_confirm_cnt;
+    int psmi_candidate;
 
     float alpha;
     float beta;
@@ -35,3 +67,5 @@ void sync_adjust(sync_t *st, int sample_adj);
 void sync_push(sync_t *st, float complex *fft);
 void sync_reset(sync_t *st);
 void sync_init(sync_t *st, struct input_t *input);
+void sync_p1_frame_ok(sync_t *st);
+void sync_p1_frame_bad(sync_t *st);

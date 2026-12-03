@@ -120,6 +120,15 @@ static inline float normf(float complex v)
     return realf * realf + imagf * imagf;
 }
 
+static inline int clampi(int x, int lo, int hi)
+{
+    if (x < lo)
+        return lo;
+    if (x > hi)
+        return hi;
+    return x;
+}
+
 static inline void fftshift(float complex *x, unsigned int size)
 {
     int i, h = size / 2;

@@ -4,6 +4,24 @@
 #include <fftw3.h>
 #include "firdecim_cf32.h"
 
+#define FAC_HALF 23
+#define FAC_TAPS (2 * FAC_HALF + 1)
+
+// State of one first-adjacent canceller (see acquire.c)
+typedef struct
+{
+    float complex bb_delay[2 * FAC_TAPS]; // baseband delay line, stored twice for the FIR
+    float theta;           // PLL phase
+    float omega;           // PLL frequency (radians per sample)
+    float complex carrier; // tracked FM, after the PLL
+    float fm_pwr;          // power of the tracked FM
+    float rem_pwr;         // power left after removing it
+    float mag_avg;         // average envelope
+    float pwr_avg;         // average power
+    float omega_avg;       // average frequency
+    float blend;           // share of the estimate that is subtracted (0..1)
+} fac_channel_t;
+
 typedef struct
 {
     struct input_t *input;
@@ -23,6 +41,19 @@ typedef struct
     float shape_am[FFTCP_AM];
     fftwf_plan fft_plan_fm;
     fftwf_plan fft_plan_am;
+
+    // First-adjacent cancellers for the stations 200 kHz above (pos) and
+    // below (neg) the tuned frequency
+    float complex fac_raw_delay[FAC_TAPS];
+    float complex fac_osc;
+    float complex fac_osc_step;
+    float complex fac_osc_back;
+    unsigned int fac_ptr;
+    unsigned int fac_renorm;
+    int fac_hold_pos;
+    int fac_hold_neg;
+    fac_channel_t fac_pos;
+    fac_channel_t fac_neg;
 
     unsigned int idx;
     float prev_angle;

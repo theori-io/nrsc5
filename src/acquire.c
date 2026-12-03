@@ -27,6 +27,32 @@
 #define BLANK_BLOCK (FFTCP_FM / 4)
 #define BLANK_BLOCKS (FM_BUFFER_LEN / BLANK_BLOCK)
 #define BLANK_THRESHOLD 14.0f
+#define PM_BINS (PM_PARTITIONS * PARTITION_WIDTH_FM + 1)
+
+// First-adjacent canceller (FAC)
+//
+// An analog FM station 200 kHz away overlaps the outer part of the nearer
+// digital sideband. FM has a constant envelope, so it can be rebuilt and
+// subtracted: each adjacent channel is shifted to baseband, low-pass filtered
+// and tracked with a PLL, and the tracked signal is shifted back up and
+// subtracted from the input. The estimate is only blended in while it really
+// looks like FM: much stronger than what remains after removing it (ISR),
+// with a nearly constant envelope (CV^2), and close to +/-200 kHz.
+//
+// Each canceller only runs while the FFT shows strong power next to its
+// sideband, with FAC_HOLD_BLOCKS of hysteresis. The input is delayed by
+// FAC_HALF samples whether a canceller runs or not, so the timing does not
+// jump when one starts or stops.
+#define FAC_ADJ_OFFSET 2
+#define FAC_ADJ_BINS 99
+#define FAC_HOLD_BLOCKS 20
+#define FAC_ENV_ALPHA 0.01258491f   // 1-pole LPF at 1500 Hz (fs = 744187.5 Hz)
+#define FAC_STAT_ALPHA 0.00084395f  // 1-pole LPF at 100 Hz (fs = 744187.5 Hz)
+#define FAC_PLL_WN (2.0f * (float)M_PI * 30000.0f / (float)NRSC5_SAMPLE_RATE_NATIVE_FM) // 30 kHz loop
+#define FAC_PLL_ALPHA (2.0f * 0.70710678f * FAC_PLL_WN) // damping 0.707
+#define FAC_PLL_BETA (FAC_PLL_WN * FAC_PLL_WN)
+#define FAC_OMEGA_MAX (2.0f * (float)M_PI * 95000.0f / (float)NRSC5_SAMPLE_RATE_NATIVE_FM)
+#define FAC_OMEGA_TO_KHZ (((float)NRSC5_SAMPLE_RATE_NATIVE_FM / 1000.0f) / (2.0f * (float)M_PI))
 #define DECIMATION_FACTOR_FM 2
 #define DECIMATION_FACTOR_AM 32
 
@@ -53,6 +79,17 @@ static const float sb_sin_taps[SB_FILTER_HALF + 1] = {
     +0.000550111f, -0.004890365f, +0.001438033f, +0.023112928f,
     +0.008989939f, -0.041591455f, -0.034616562f, +0.047038940f,
     +0.066903029f, -0.031501138f, -0.089552548f, +0.000000000f,
+};
+
+// 47-tap Kaiser-windowed (beta=5.5) LPF half-taps (fc = 82 kHz @ 744187.5 Hz)
+// for isolating +/- 200 kHz first-adjacent analog FM channels (>60 dB host rejection).
+static const float fac_lpf_taps[FAC_HALF + 1] = {
+    -0.000069297f, +0.000272706f, +0.000886220f, +0.001388632f,
+    +0.001151031f, -0.000298824f, -0.002749918f, -0.005029232f,
+    -0.005327010f, -0.002184313f, +0.004264560f, +0.011559089f,
+    +0.015412212f, +0.011624377f, -0.001244163f, -0.019780507f,
+    -0.035603016f, -0.037870978f, -0.017776953f, +0.026821493f,
+    +0.088893737f, +0.153406432f, +0.202125535f, +0.220256377f,
 };
 
 static float filter_taps_am[] = {
@@ -89,6 +126,40 @@ static float filter_taps_am[] = {
     -0.00038464731187559664,
     0
 };
+
+// Symmetric FIR filter output at center; taps holds the half from the outer
+// tap to the center tap.
+static inline float complex apply_sym_fir(const float complex *center, const float *taps, int half)
+{
+    float ar = taps[half] * crealf(center[0]);
+    float ai = taps[half] * cimagf(center[0]);
+    for (int d = 1; d <= half; d++)
+    {
+        float t = taps[half - d];
+        float complex pm = center[-d];
+        float complex pp = center[d];
+        ar += t * (crealf(pm) + crealf(pp));
+        ai += t * (cimagf(pm) + cimagf(pp));
+    }
+    return CMPLXF(ar, ai);
+}
+
+// Keep a canceller running for FAC_HOLD_BLOCKS after the adjacent region was
+// last clearly stronger than the sideband, or as long as it is still blending
+// in an estimate; clear its state when it stops.
+static void update_fac_hold(fac_channel_t *ch, int *hold, float adj_avg, float hd_avg)
+{
+    if (adj_avg > 1.25f * hd_avg || (*hold > 0 && ch->blend > 0.01f))
+    {
+        *hold = FAC_HOLD_BLOCKS;
+    }
+    else if (*hold > 0)
+    {
+        (*hold)--;
+        if (*hold == 0)
+            memset(ch, 0, sizeof(*ch));
+    }
+}
 
 // Split count samples starting at start into the lower and upper primary
 // sidebands with the complex bandpass pair (zero near the buffer edges).
@@ -256,6 +327,28 @@ static float find_cp_peak_fm(acquire_t *st, int *best_i, float complex *best_v)
     }
 
     return 0.5f * sqrtf(max_mag);
+}
+
+// FFT power of one block in the regions that switch the cancellers on and
+// off, per sideband of the (conjugated) spectrum: index 0 is the lower one.
+typedef struct
+{
+    float adj[2]; // first-adjacent region just outside the sideband
+    float pm[2];  // primary main partitions
+} band_power_t;
+
+static void measure_bands_fm(const float complex *fft, band_power_t *bp)
+{
+    for (int j = 0; j < FAC_ADJ_BINS; ++j)
+    {
+        bp->adj[0] += normf(fft[LB_START - FAC_ADJ_OFFSET - j]);
+        bp->adj[1] += normf(fft[UB_END + FAC_ADJ_OFFSET + j]);
+    }
+    for (int j = 0; j < PM_BINS; ++j)
+    {
+        bp->pm[0] += normf(fft[LB_START + j]);
+        bp->pm[1] += normf(fft[UB_END - j]);
+    }
 }
 
 // Sync asks for this check when the MER collapses. If the cyclic-prefix peak
@@ -447,6 +540,8 @@ void acquire_process(acquire_t *st)
         st->phase *= cexpf((-sum_y / ACQUIRE_SYMBOLS + (sum_xy / sum_x2)*(ACQUIRE_SYMBOLS)*st->fftcp/2 - 0.06f) * I);
     }
 
+    band_power_t bands = { { 0, 0 }, { 0, 0 } };
+
     for (i = 0; i < ACQUIRE_SYMBOLS; ++i)
     {
         int offset = (st->mode == NRSC5_MODE_FM) ? 0 : (FFT_AM - CP_AM) / 2;
@@ -466,9 +561,19 @@ void acquire_process(acquire_t *st)
 
         fftwf_execute((st->mode == NRSC5_MODE_FM) ? st->fft_plan_fm : st->fft_plan_am);
         fftshift(st->fftout, st->fft);
+
+        if (st->mode == NRSC5_MODE_FM)
+            measure_bands_fm(st->fftout, &bands);
+
         sync_push(&st->input->sync, st->fftout);
     }
 
+    if (st->mode == NRSC5_MODE_FM)
+    {
+        // index 0 is the lower sideband, where the +200 kHz station lands
+        update_fac_hold(&st->fac_pos, &st->fac_hold_pos, bands.adj[0] / (float)FAC_ADJ_BINS, bands.pm[0] / (float)PM_BINS);
+        update_fac_hold(&st->fac_neg, &st->fac_hold_neg, bands.adj[1] / (float)FAC_ADJ_BINS, bands.pm[1] / (float)PM_BINS);
+    }
 
     keep = st->fftcp + (st->fftcp / 2 - samperr) + st->keep_extra;
     st->keep_extra = 0;
@@ -486,6 +591,160 @@ void acquire_cfo_adjust(acquire_t *st, int cfo)
     st->cfo += cfo;
 }
 
+// sinf/cosf for the PLL: odd/even polynomials on [-pi/2, pi/2] (max error
+// 1.5e-4 for sin, 1.3e-5 for cos) after folding x into that range.
+static inline void fast_sincosf(float x, float *s, float *c)
+{
+    float c_sgn = 1.0f;
+    if (x > (float)M_PI_2)
+    {
+        x = (float)M_PI - x;
+        c_sgn = -1.0f;
+    }
+    else if (x < -(float)M_PI_2)
+    {
+        x = -(float)M_PI - x;
+        c_sgn = -1.0f;
+    }
+    float x2 = x * x;
+    *s = x * (1.0f + x2 * (-0.166666567f + x2 * (0.008333025f - x2 * 0.000198074f)));
+    *c = c_sgn * (1.0f + x2 * (-0.5f + x2 * (0.041666646f
+                 + x2 * (-0.001388732f + x2 * 0.000024433f))));
+}
+
+// atan2f for the PLL phase detector, using atan(z) ~ z / (1 + 0.28125 z^2)
+// (Lyons, Understanding DSP, 3rd ed., 13.21); max error 0.28 degrees.
+static inline float fast_atan2f(float y, float x)
+{
+    float ax = fabsf(x);
+    float ay = fabsf(y);
+    if (ax == 0.0f && ay == 0.0f)
+        return 0.0f;
+    if (ax >= ay)
+    {
+        float a = (x * y) / (x * x + 0.28125f * y * y);
+        if (x < 0.0f)
+            a += (y >= 0.0f) ? (float)M_PI : -(float)M_PI;
+        return a;
+    }
+    return ((y >= 0.0f) ? (float)M_PI_2 : -(float)M_PI_2)
+         - (x * y) / (y * y + 0.28125f * x * x);
+}
+
+// One sample of a first-adjacent canceller: x_bb is the input shifted so that
+// the adjacent channel sits at 0 Hz, ptr the shared delay-line position.
+// Returns the estimate of the adjacent channel (at baseband) to subtract.
+static float complex step_fac_channel(fac_channel_t *ch, float complex x_bb, int ptr)
+{
+    ch->bb_delay[ptr] = x_bb;
+    ch->bb_delay[ptr + FAC_TAPS] = x_bb;
+    float complex fm_bb = apply_sym_fir(&ch->bb_delay[ptr + FAC_HALF + 1], fac_lpf_taps, FAC_HALF);
+
+    float s, c;
+    fast_sincosf(ch->theta, &s, &c);
+    float complex rot = CMPLXF(c, -s);
+    float complex rot_inv = CMPLXF(c, s);
+
+    // After the PLL the FM is (nearly) a constant: track it with a slow
+    // average, and whatever is left over is the HD signal and noise.
+    float complex z = fm_bb * rot;
+    ch->carrier += FAC_ENV_ALPHA * (z - ch->carrier);
+    float complex rem = z - ch->carrier;
+
+    float pwr = normf(fm_bb);
+    float mag = sqrtf(pwr);
+    ch->mag_avg += FAC_STAT_ALPHA * (mag - ch->mag_avg);
+    ch->pwr_avg += FAC_STAT_ALPHA * (pwr - ch->pwr_avg);
+    ch->fm_pwr += FAC_STAT_ALPHA * (normf(ch->carrier) - ch->fm_pwr);
+    ch->rem_pwr += FAC_STAT_ALPHA * (normf(rem) - ch->rem_pwr);
+    ch->omega_avg += FAC_STAT_ALPHA * (ch->omega - ch->omega_avg);
+
+    // (the averages start from zero when a canceller starts)
+    float isr = ch->fm_pwr / (ch->rem_pwr + 1e-12f);
+    float cv2 = (ch->pwr_avg / (ch->mag_avg * ch->mag_avg + 1e-12f)) - 1.0f;
+    float offset_khz = fabsf(ch->omega_avg) * FAC_OMEGA_TO_KHZ;
+
+    // Ramp the subtraction in for ISR 5..7.5, CV^2 0.10..0.07 and offset 25..17 kHz.
+    ch->blend = clampf((isr - 5.0f) / 2.5f, 0.0f, 1.0f)
+              * clampf((0.10f - cv2) / 0.03f, 0.0f, 1.0f)
+              * clampf((25.0f - offset_khz) / 8.0f, 0.0f, 1.0f);
+
+    float complex est_bb = (ch->blend > 0.0f) ? (ch->blend * (ch->carrier * rot_inv)) : 0.0f;
+
+    float err = fast_atan2f(cimagf(z), crealf(z));
+    ch->omega = clampf(ch->omega + FAC_PLL_BETA * err, -FAC_OMEGA_MAX, FAC_OMEGA_MAX);
+    ch->theta += ch->omega + FAC_PLL_ALPHA * err;
+    if (ch->theta > (float)M_PI)
+        ch->theta -= 2.0f * (float)M_PI;
+    if (ch->theta < -(float)M_PI)
+        ch->theta += 2.0f * (float)M_PI;
+
+    return est_bb;
+}
+
+// Cancellers idle: only delay the input by FAC_HALF samples. The delay line
+// holds the last FAC_TAPS input samples, the oldest one at fac_ptr.
+static void delay_fm_samples(acquire_t *st, const float complex *buf, unsigned int count)
+{
+    float complex *out = &st->in_buffer[st->idx];
+    int mid = (int)st->fac_ptr - FAC_HALF;
+    if (mid < 0)
+        mid += FAC_TAPS;
+
+    for (int i = 0; i < FAC_HALF; i++)
+    {
+        out[i] = st->fac_raw_delay[mid];
+        if (++mid == FAC_TAPS)
+            mid = 0;
+    }
+    memcpy(&out[FAC_HALF], buf, sizeof(float complex) * (count - FAC_HALF));
+    memcpy(st->fac_raw_delay, &buf[count - FAC_TAPS], sizeof(float complex) * FAC_TAPS);
+    st->fac_ptr = 0;
+}
+
+// Delay the input by FAC_HALF samples and subtract the adjacent channels of
+// the cancellers that are running. The input is conjugated later, so the
+// station at +200 kHz (fac_pos) is the one next to the lower sideband.
+static void cancel_fm_samples(acquire_t *st, const float complex *buf, unsigned int count)
+{
+    int run_pos = (st->fac_hold_pos > 0);
+    int run_neg = (st->fac_hold_neg > 0);
+    float complex *out = &st->in_buffer[st->idx];
+
+    for (unsigned int i = 0; i < count; i++)
+    {
+        int ptr = (int)st->fac_ptr;
+        int mid = ptr - FAC_HALF;
+        if (mid < 0)
+            mid += FAC_TAPS;
+
+        float complex x = buf[i];
+        st->fac_raw_delay[ptr] = x;
+        out[i] = st->fac_raw_delay[mid];
+
+        if (run_pos || run_neg)
+        {
+            // the oscillator as it was for the delayed sample
+            float complex osc = st->fac_osc;
+            float complex osc_mid = osc * st->fac_osc_back;
+
+            if (run_pos)
+                out[i] -= step_fac_channel(&st->fac_pos, x * conjf(osc), ptr) * osc_mid;
+            if (run_neg)
+                out[i] -= step_fac_channel(&st->fac_neg, x * osc, ptr) * conjf(osc_mid);
+
+            st->fac_osc = osc * st->fac_osc_step;
+            if (++st->fac_renorm == 1024)
+            {
+                st->fac_renorm = 0;
+                st->fac_osc *= 1.0f / sqrtf(normf(st->fac_osc));
+            }
+        }
+
+        if (++st->fac_ptr == FAC_TAPS)
+            st->fac_ptr = 0;
+    }
+}
 
 unsigned int acquire_push(acquire_t *st, const float complex *buf, const unsigned int length)
 {
@@ -496,7 +755,18 @@ unsigned int acquire_push(acquire_t *st, const float complex *buf, const unsigne
     if (pushed > needed)
         pushed = needed;
 
-    memcpy(&st->in_buffer[st->idx], buf, sizeof(float complex) * pushed);
+    if (st->mode == NRSC5_MODE_FM)
+    {
+        // The fast path needs a full delay line of new samples.
+        if (st->fac_hold_pos == 0 && st->fac_hold_neg == 0 && pushed >= FAC_TAPS)
+            delay_fm_samples(st, buf, pushed);
+        else
+            cancel_fm_samples(st, buf, pushed);
+    }
+    else
+    {
+        memcpy(&st->in_buffer[st->idx], buf, sizeof(float complex) * pushed);
+    }
     st->idx += pushed;
 
     return pushed;
@@ -505,6 +775,16 @@ unsigned int acquire_push(acquire_t *st, const float complex *buf, const unsigne
 void acquire_reset(acquire_t *st)
 {
     firdecim_cf32_reset(st->filter_am);
+    memset(st->fac_raw_delay, 0, sizeof(st->fac_raw_delay));
+    memset(&st->fac_pos, 0, sizeof(st->fac_pos));
+    memset(&st->fac_neg, 0, sizeof(st->fac_neg));
+    st->fac_osc = 1.0f;
+    st->fac_ptr = 0;
+    st->fac_renorm = 0;
+    // Start with both cancellers running for a few blocks, so a strong
+    // adjacent channel is already being removed while acquisition starts.
+    st->fac_hold_pos = 4;
+    st->fac_hold_neg = 4;
     st->idx = 0;
     st->prev_angle = 0;
     st->phase = 1;
@@ -555,6 +835,12 @@ void acquire_init(acquire_t *st, input_t *input)
     }
 
     st->shape = st->shape_fm;
+
+    // 200 kHz oscillator of the first-adjacent cancellers: one-sample step, and
+    // the rotation back to the sample that leaves the FAC_HALF-sample delay
+    float dph = 2.0f * (float)M_PI * 200000.0f / (float)NRSC5_SAMPLE_RATE_NATIVE_FM;
+    st->fac_osc_step = cexpf(I * dph);
+    st->fac_osc_back = cexpf(-I * dph * (float)FAC_HALF);
 
     acquire_reset(st);
 }

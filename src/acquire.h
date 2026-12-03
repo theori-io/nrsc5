@@ -55,6 +55,11 @@ typedef struct
     fac_channel_t fac_pos;
     fac_channel_t fac_neg;
 
+    // Host canceller
+    int host_hold;
+    float hann_fm[FFT_FM];
+    float complex host_fft[FFT_FM];
+
     unsigned int idx;
     float prev_angle;
     float complex phase;

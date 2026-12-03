@@ -53,6 +53,30 @@
 #define FAC_PLL_BETA (FAC_PLL_WN * FAC_PLL_WN)
 #define FAC_OMEGA_MAX (2.0f * (float)M_PI * 95000.0f / (float)NRSC5_SAMPLE_RATE_NATIVE_FM)
 #define FAC_OMEGA_TO_KHZ (((float)NRSC5_SAMPLE_RATE_NATIVE_FM / 1000.0f) / (2.0f * (float)M_PI))
+
+// Host canceller
+//
+// An over-modulated analog host spreads past +/-100 kHz into the inner part
+// of both digital sidebands. It is rebuilt the same way as a first-adjacent
+// channel (low-pass filtered, with a constant-envelope estimate), but since it
+// overlaps the wanted signal it is only subtracted after a probe on a few
+// Hann-windowed FFTs shows that this lowers the power in the sidebands,
+// without making the bins beyond 148 kHz any worse, and with the gain that
+// removes the most power. It runs while the FFT shows the host spreading into
+// the sidebands, with the same hysteresis as the first-adjacent cancellers.
+#define HOST_HALF 31
+#define HOST_TAPS (2 * HOST_HALF + 1)
+#define HOST_PROBE_WINDOWS 8
+#define HOST_PROBE_START 2048 // leaves room for the preroll before the first window
+#define HOST_PROBE_STRIDE 8192
+#define HOST_PREROLL 256      // samples for the envelope tracker to settle
+#define HOST_CORE_HALF 248
+#define HOST_CORE_STEP 4
+#define HOST_CORE_BINS ((2 * HOST_CORE_HALF) / HOST_CORE_STEP + 1)
+#define HOST_PX1_OFFSET 192
+#define HOST_PX1_BINS 66
+#define HOST_PMO_BINS 96
+#define HOST_STOP_BINS 140
 #define DECIMATION_FACTOR_FM 2
 #define DECIMATION_FACTOR_AM 32
 
@@ -90,6 +114,19 @@ static const float fac_lpf_taps[FAC_HALF + 1] = {
     +0.015412212f, +0.011624377f, -0.001244163f, -0.019780507f,
     -0.035603016f, -0.037870978f, -0.017776953f, +0.026821493f,
     +0.088893737f, +0.153406432f, +0.202125535f, +0.220256377f,
+};
+
+// 63-tap Kaiser-windowed (beta=6.0) LPF half-taps (fc = 128 kHz @ 744187.5 Hz)
+// for isolating the 0 Hz analog FM host below PM (>42 dB rejection by 148 kHz).
+static const float host_lpf_taps[HOST_HALF + 1] = {
+    +0.000132888f, +0.000220922f, -0.000030543f, -0.000539298f,
+    -0.000645171f, +0.000193702f, +0.001383346f, +0.001349412f,
+    -0.000647694f, -0.002894483f, -0.002363193f, +0.001640846f,
+    +0.005354654f, +0.003667272f, -0.003540783f, -0.009126879f,
+    -0.005185151f, +0.006910209f, +0.014762115f, +0.006786327f,
+    -0.012735452f, -0.023351701f, -0.008302236f, +0.023231802f,
+    +0.037843659f, +0.009552613f, -0.045658235f, -0.070317331f,
+    -0.010377077f, +0.130683293f, +0.280017827f, +0.343968683f,
 };
 
 static float filter_taps_am[] = {
@@ -333,8 +370,11 @@ static float find_cp_peak_fm(acquire_t *st, int *best_i, float complex *best_v)
 // off, per sideband of the (conjugated) spectrum: index 0 is the lower one.
 typedef struct
 {
-    float adj[2]; // first-adjacent region just outside the sideband
-    float pm[2];  // primary main partitions
+    float adj[2];      // first-adjacent region just outside the sideband
+    float pm[2];       // primary main partitions
+    float pm_outer[2]; // their outer HOST_PMO_BINS
+    float px1[2];      // inner extended partitions (HOST_PX1_*)
+    float host;        // core of the analog host, sampled
 } band_power_t;
 
 static void measure_bands_fm(const float complex *fft, band_power_t *bp)
@@ -346,8 +386,200 @@ static void measure_bands_fm(const float complex *fft, band_power_t *bp)
     }
     for (int j = 0; j < PM_BINS; ++j)
     {
-        bp->pm[0] += normf(fft[LB_START + j]);
-        bp->pm[1] += normf(fft[UB_END - j]);
+        float pl = normf(fft[LB_START + j]);
+        float pu = normf(fft[UB_END - j]);
+        bp->pm[0] += pl;
+        bp->pm[1] += pu;
+        if (j < HOST_PMO_BINS)
+        {
+            bp->pm_outer[0] += pl;
+            bp->pm_outer[1] += pu;
+        }
+    }
+    for (int j = 0; j < HOST_PX1_BINS; ++j)
+    {
+        bp->px1[0] += normf(fft[LB_START + HOST_PX1_OFFSET + j]);
+        bp->px1[1] += normf(fft[UB_END - HOST_PX1_OFFSET - j]);
+    }
+    for (int j = -HOST_CORE_HALF; j <= HOST_CORE_HALF; j += HOST_CORE_STEP)
+        bp->host += normf(fft[FFT_FM / 2 + j]);
+}
+
+// Envelope tracker of the host: its slowly varying amplitude relative to the
+// unit-magnitude filtered FM, starting from the first sample.
+typedef struct
+{
+    float complex amp;
+    float mag; // magnitude of the last filtered sample
+    int started;
+} host_env_t;
+
+// One sample: x is the input and fm the low-passed host. Returns the estimate.
+static float complex track_host_env(host_env_t *env, float complex x, float complex fm)
+{
+    env->mag = sqrtf(normf(fm));
+    float complex u = (env->mag > 1e-9f) ? fm * (1.0f / env->mag) : 0.0f;
+    float complex z = x * conjf(u);
+
+    if (!env->started)
+    {
+        env->amp = z;
+        env->started = 1;
+    }
+    else
+    {
+        env->amp += FAC_ENV_ALPHA * (z - env->amp);
+    }
+    return env->amp * u;
+}
+
+// Power of the input (x), of the host estimate (r), and their correlation
+// over a set of FFT bins
+typedef struct
+{
+    float px, pr, re;
+} host_corr_t;
+
+static void accum_corr(host_corr_t *c, float complex x, float complex r)
+{
+    c->px += normf(x);
+    c->pr += normf(r);
+    c->re += crealf(x) * crealf(r) + cimagf(x) * cimagf(r);
+}
+
+// Change in the power of those bins when alpha * r is subtracted
+static float corr_delta(const host_corr_t *c, float alpha)
+{
+    return alpha * (alpha * c->pr - 2.0f * c->re);
+}
+
+// Probe on HOST_PROBE_WINDOWS FFTs of the block whether subtracting the host
+// estimate helps. Returns the gain to subtract it with, or 0.
+static float probe_host_fm(acquire_t *st)
+{
+    int cfo = clampi(st->cfo, -CFO_SEARCH_HALF, CFO_SEARCH_HALF);
+    float mag_sum = 0, pwr_sum = 0;
+    host_corr_t pm = { 0, 0, 0 }, px1 = { 0, 0, 0 };
+    host_corr_t stop[2] = { { 0, 0, 0 }, { 0, 0, 0 } };
+
+    for (int win = 0; win < HOST_PROBE_WINDOWS; win++)
+    {
+        int start = HOST_PROBE_START + win * HOST_PROBE_STRIDE;
+        host_env_t env = { 0, 0, 0 };
+
+        // spectrum of the input
+        for (int t = 0; t < FFT_FM; t++)
+            st->fftin[t] = st->hann_fm[t] * st->buffer[start + t];
+        fftwf_execute(st->fft_plan_fm);
+        fftshift(st->fftout, FFT_FM);
+        memcpy(st->host_fft, st->fftout, sizeof(float complex) * FFT_FM);
+
+        // spectrum of the host estimate (after a preroll to settle the tracker)
+        for (int idx = start - HOST_PREROLL; idx < start + FFT_FM; idx++)
+        {
+            float complex fm = apply_sym_fir(&st->buffer[idx], host_lpf_taps, HOST_HALF);
+            float complex est = track_host_env(&env, st->buffer[idx], fm);
+            int t = idx - start;
+
+            if (t >= 0)
+            {
+                mag_sum += env.mag;
+                pwr_sum += env.mag * env.mag;
+                st->fftin[t] = st->hann_fm[t] * est;
+            }
+        }
+        fftwf_execute(st->fft_plan_fm);
+        fftshift(st->fftout, FFT_FM);
+
+        for (int j = 0; j < PM_BINS; j++)
+        {
+            int kl = LB_START + j + cfo;
+            int ku = UB_END - j + cfo;
+            accum_corr(&pm, st->host_fft[kl], st->fftout[kl]);
+            accum_corr(&pm, st->host_fft[ku], st->fftout[ku]);
+            if (j < HOST_STOP_BINS)
+            {
+                accum_corr(&stop[0], st->host_fft[kl], st->fftout[kl]);
+                accum_corr(&stop[1], st->host_fft[ku], st->fftout[ku]);
+            }
+        }
+        for (int j = 0; j < HOST_PX1_BINS; j++)
+        {
+            int kl = LB_START + HOST_PX1_OFFSET + j + cfo;
+            int ku = UB_END - HOST_PX1_OFFSET - j + cfo;
+            accum_corr(&px1, st->host_fft[kl], st->fftout[kl]);
+            accum_corr(&px1, st->host_fft[ku], st->fftout[ku]);
+        }
+    }
+
+    if (mag_sum <= 0 || pm.pr <= 0)
+        return 0;
+
+    float n_samp = (float)(HOST_PROBE_WINDOWS * FFT_FM);
+    float mag_avg = mag_sum / n_samp;
+    float cv2 = (pwr_sum / n_samp) / (mag_avg * mag_avg) - 1.0f;
+    float alpha = clampf(pm.re / pm.pr, 0.0f, 1.0f); // the gain that removes the most power
+    float gain_pm = -corr_delta(&pm, alpha);
+    float gain_px1 = -corr_delta(&px1, alpha);
+
+    // Subtract only a nearly constant envelope with a useful gain, if the
+    // outer bins get at most 3% worse on both sides, and the sidebands (or at
+    // least the inner extended bins, without hurting the rest) get better.
+    if (cv2 > 0.18f
+        || alpha < 0.15f
+        || corr_delta(&stop[0], alpha) > 0.03f * stop[0].px
+        || corr_delta(&stop[1], alpha) > 0.03f * stop[1].px
+        || !(gain_pm > 0.02f * pm.px || (gain_px1 > 0.20f * px1.px && gain_pm >= 0.0f)))
+    {
+        return 0;
+    }
+    return alpha;
+}
+
+// Subtract alpha times the host estimate from the whole block. The filter
+// reads the original samples from its own delay line, since the block is
+// overwritten in place.
+static void subtract_host_fm(acquire_t *st, float alpha)
+{
+    float complex delay[2 * HOST_TAPS];
+    host_env_t env = { 0, 0, 0 };
+    int ptr = 0;
+
+    for (int i = 0; i < FM_BUFFER_LEN; i++)
+    {
+        delay[ptr] = st->buffer[i];
+        delay[ptr + HOST_TAPS] = st->buffer[i];
+        if (i >= HOST_TAPS - 1)
+        {
+            const float complex *center = &delay[ptr + HOST_HALF + 1];
+            float complex fm = apply_sym_fir(center, host_lpf_taps, HOST_HALF);
+            st->buffer[i - HOST_HALF] = *center - alpha * track_host_env(&env, *center, fm);
+        }
+        if (++ptr == HOST_TAPS)
+            ptr = 0;
+    }
+}
+
+// Keep the host canceller running for FAC_HOLD_BLOCKS after the FFT last
+// showed the host spreading into the sidebands (a strong host, and the inner
+// extended bins well above the outer primary bins on both sides), or as long
+// as it keeps cancelling with a useful gain.
+static void update_host_hold(acquire_t *st, const band_power_t *bp, float alpha)
+{
+    float pmo_lb = bp->pm_outer[0] / (float)HOST_PMO_BINS;
+    float pmo_ub = bp->pm_outer[1] / (float)HOST_PMO_BINS;
+    float px1_lb = bp->px1[0] / (float)HOST_PX1_BINS;
+    float px1_ub = bp->px1[1] / (float)HOST_PX1_BINS;
+    float host = bp->host / (float)HOST_CORE_BINS;
+
+    if ((host > 3.0f * (pmo_lb + pmo_ub) && px1_lb > 1.5f * pmo_lb && px1_ub > 1.5f * pmo_ub)
+        || (st->host_hold > 0 && alpha > 0.15f))
+    {
+        st->host_hold = FAC_HOLD_BLOCKS;
+    }
+    else if (st->host_hold > 0)
+    {
+        st->host_hold--;
     }
 }
 
@@ -382,6 +614,7 @@ void acquire_process(acquire_t *st)
 {
     float complex max_v = 0, phase_increment;
     float angle, angle_diff, angle_factor, max_mag = -1.0f;
+    float host_alpha = 0;
     int samperr = 0;
     int i, j, keep;
     const int total_len = st->fftcp * (ACQUIRE_SYMBOLS + 1);
@@ -392,7 +625,15 @@ void acquire_process(acquire_t *st)
     output_advance(st->input->output);
 
     if (st->mode == NRSC5_MODE_FM)
+    {
         prepare_fm_buffer(st->in_buffer, st->buffer);
+        if (st->host_hold > 0)
+        {
+            host_alpha = probe_host_fm(st);
+            if (host_alpha > 0)
+                subtract_host_fm(st, host_alpha);
+        }
+    }
 
     if (st->input->sync_state == SYNC_STATE_FINE)
     {
@@ -540,7 +781,8 @@ void acquire_process(acquire_t *st)
         st->phase *= cexpf((-sum_y / ACQUIRE_SYMBOLS + (sum_xy / sum_x2)*(ACQUIRE_SYMBOLS)*st->fftcp/2 - 0.06f) * I);
     }
 
-    band_power_t bands = { { 0, 0 }, { 0, 0 } };
+    band_power_t bands;
+    memset(&bands, 0, sizeof(bands));
 
     for (i = 0; i < ACQUIRE_SYMBOLS; ++i)
     {
@@ -573,6 +815,7 @@ void acquire_process(acquire_t *st)
         // index 0 is the lower sideband, where the +200 kHz station lands
         update_fac_hold(&st->fac_pos, &st->fac_hold_pos, bands.adj[0] / (float)FAC_ADJ_BINS, bands.pm[0] / (float)PM_BINS);
         update_fac_hold(&st->fac_neg, &st->fac_hold_neg, bands.adj[1] / (float)FAC_ADJ_BINS, bands.pm[1] / (float)PM_BINS);
+        update_host_hold(st, &bands, host_alpha);
     }
 
     keep = st->fftcp + (st->fftcp / 2 - samperr) + st->keep_extra;
@@ -785,6 +1028,7 @@ void acquire_reset(acquire_t *st)
     // adjacent channel is already being removed while acquisition starts.
     st->fac_hold_pos = 4;
     st->fac_hold_neg = 4;
+    st->host_hold = 0;
     st->idx = 0;
     st->prev_angle = 0;
     st->phase = 1;
@@ -835,6 +1079,12 @@ void acquire_init(acquire_t *st, input_t *input)
     }
 
     st->shape = st->shape_fm;
+
+    for (i = 0; i < FFT_FM; ++i)
+    {
+        // Hann window for the host canceller's probe FFTs
+        st->hann_fm[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * i / FFT_FM));
+    }
 
     // 200 kHz oscillator of the first-adjacent cancellers: one-sample step, and
     // the rotation back to the sample that leaves the FAC_HALF-sample delay

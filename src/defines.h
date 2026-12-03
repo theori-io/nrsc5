@@ -120,6 +120,11 @@ static inline float normf(float complex v)
     return realf * realf + imagf * imagf;
 }
 
+static inline float clampf(float x, float lo, float hi)
+{
+    return fmaxf(fminf(x, hi), lo);
+}
+
 static inline int clampi(int x, int lo, int hi)
 {
     if (x < lo)

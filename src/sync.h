@@ -7,16 +7,23 @@
 #define MAX_PARTITIONS 14
 #define MAX_REFS_PER_BAND (MAX_PARTITIONS + 1)
 #define MAX_REFS (2 * MAX_REFS_PER_BAND)
+#define MAX_SB_BINS (MAX_PARTITIONS * PARTITION_WIDTH_FM + 1)
 #define CFO_SEARCH_HALF (2 * PARTITION_WIDTH_FM)
 #define CFO_SEARCH_LEN (2 * CFO_SEARCH_HALF + 1)
 #define COARSE_SB_BINS (PM_PARTITIONS * PARTITION_WIDTH_FM + 2 * CFO_SEARCH_HALF + 1)
+#define REF_FIR_HALF 5
 
 typedef struct
 {
     struct input_t *input;
     float complex buffer[FFT_FM][BLKSZ];
+
+    // FM fine sync runs one block behind: the block in prev_buffer is
+    // equalized once the reference tones of the next block are known.
     float complex prev_buffer[FFT_FM][BLKSZ];
-    float phases[FFT_FM][BLKSZ];
+    float complex h_raw_mid[MAX_REFS][BLKSZ];         // its stripped reference tones
+    float complex h_raw_tail[MAX_REFS][REF_FIR_HALF]; // end of the block before it
+    float ref_noise_var[MAX_REFS];
 
     // Coarse CFO search scratch, per sideband: differential products over two
     // blocks, and the pattern/RSID scores of every (CFO, block offset) candidate.
@@ -28,23 +35,44 @@ typedef struct
         float rsid[2][CFO_SEARCH_LEN][BLKSZ];
     } cfo_search;
 
+    // Equalizer scratch for one sideband: channel estimate of every bin, the
+    // phase ramp removed before interpolating, and the reference noise
+    // interpolated to every bin.
+    struct
+    {
+        float complex h[MAX_SB_BINS][BLKSZ];
+        float complex rot[MAX_SB_BINS];
+        float ref_s2[MAX_SB_BINS];
+    } eq;
+
     unsigned int idx;
     int psmi;
+    int prev_psmi;
     int pli;
     int hppi;
     int aabi;
     int rdbi;
     int cfo_wait;
     unsigned int bc;
+    unsigned int prev_bc;
     unsigned int offset_history;
     int samperr;
     float angle;
 
+    // Auxiliary control bits from Table 11-1 in 1011s.pdf (positions 7, 12, 15, 23, 24)
+    unsigned int ref_ctrl[5];
+
     int coarse_has_prev;
     int coarse_prev_bc;
     int coarse_prev_psmi;
+    int has_prev_block;
+    int has_prev_tail;
     int sample_adj;
 
+    float tau_acc;
+    float tau_rate;
+
+    float llr_snr_iir;
     float last_sync_coh;
     int bad_sync_blocks;
     int bad_p1_frames;
@@ -53,12 +81,9 @@ typedef struct
     int psmi_confirm_cnt;
     int psmi_candidate;
 
-    float alpha;
-    float beta;
-    float costas_freq[FFT_FM];
-    float costas_phase[FFT_FM];
-
     int mer_cnt;
+    float signal_lb;
+    float signal_ub;
     float error_lb;
     float error_ub;
 } sync_t;

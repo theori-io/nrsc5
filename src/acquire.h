@@ -7,11 +7,15 @@
 typedef struct
 {
     struct input_t *input;
-    firdecim_cf32 filter_fm;
     firdecim_cf32 filter_am;
     float complex in_buffer[FFTCP_FM * (ACQUIRE_SYMBOLS + 1)];
     float complex buffer[FFTCP_FM * (ACQUIRE_SYMBOLS + 1)];
+    float complex sb_lb[FFTCP_FM + FFT_FM];
+    float complex sb_ub[FFTCP_FM + FFT_FM];
     float complex sums[FFTCP_FM];
+    float complex sums_ub[FFTCP_FM];
+    float eng[FFTCP_FM];
+    float eng_ub[FFTCP_FM];
     float complex *fftin;
     float complex *fftout;
     float *shape;

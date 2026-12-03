@@ -22,42 +22,37 @@
 #include "private.h"
 
 #define FILTER_DELAY 15
+#define SB_FILTER_HALF 31
+#define FM_BUFFER_LEN (FFTCP_FM * (ACQUIRE_SYMBOLS + 1))
+#define BLANK_BLOCK (FFTCP_FM / 4)
+#define BLANK_BLOCKS (FM_BUFFER_LEN / BLANK_BLOCK)
+#define BLANK_THRESHOLD 14.0f
 #define DECIMATION_FACTOR_FM 2
 #define DECIMATION_FACTOR_AM 32
 
-static float filter_taps_fm[] = {
-    -0.000685643230099231,
-    0.005636964458972216,
-    0.009015781804919243,
-    -0.015486305579543114,
-    -0.035108357667922974,
-    0.017446253448724747,
-    0.08155813068151474,
-    0.007995186373591423,
-    -0.13311293721199036,
-    -0.0727422907948494,
-    0.15914097428321838,
-    0.16498781740665436,
-    -0.1324498951435089,
-    -0.2484012246131897,
-    0.051773931831121445,
-    0.2821577787399292,
-    0.051773931831121445,
-    -0.2484012246131897,
-    -0.1324498951435089,
-    0.16498781740665436,
-    0.15914097428321838,
-    -0.0727422907948494,
-    -0.13311293721199036,
-    0.007995186373591423,
-    0.08155813068151474,
-    0.017446253448724747,
-    -0.035108357667922974,
-    -0.015486305579543114,
-    0.009015781804919243,
-    0.005636964458972216,
-    -0.000685643230099231,
-    0
+// 63-tap Kaiser-windowed (beta=7.0) complex bandpass half-taps centered at
+// +/- 163.95 kHz (fs = 744187.5 Hz, passband +/- 34.5 kHz) to isolate the lower
+// and upper FM primary sidebands from the analog host (>73 dB) and each other.
+static const float sb_cos_taps[SB_FILTER_HALF + 1] = {
+    +0.000011233f, -0.000059944f, -0.000133381f, +0.000154348f,
+    +0.000464812f, -0.000092511f, -0.000808928f, -0.000195768f,
+    +0.000628339f, +0.000156759f, +0.000324553f, +0.001290764f,
+    -0.001165690f, -0.004518752f, +0.000190465f, +0.007797133f,
+    +0.003009062f, -0.007890311f, -0.005334831f, +0.003442389f,
+    +0.001053037f, +0.001485193f, +0.013228546f, +0.001813044f,
+    -0.033146536f, -0.020163392f, +0.046690718f, +0.050873310f,
+    -0.041916184f, -0.080469537f, +0.016903878f, +0.092747754f,
+};
+
+static const float sb_sin_taps[SB_FILTER_HALF + 1] = {
+    +0.000020576f, +0.000049098f, -0.000111884f, -0.000275027f,
+    +0.000156537f, +0.000664742f, +0.000039088f, -0.000818214f,
+    -0.000281664f, +0.000225258f, -0.000330542f, +0.000863662f,
+    +0.002733251f, -0.000994187f, -0.006347114f, -0.001230833f,
+    +0.008422571f, +0.004619820f, -0.006128688f, -0.004363186f,
+    +0.000550111f, -0.004890365f, +0.001438033f, +0.023112928f,
+    +0.008989939f, -0.041591455f, -0.034616562f, +0.047038940f,
+    +0.066903029f, -0.031501138f, -0.089552548f, +0.000000000f,
 };
 
 static float filter_taps_am[] = {
@@ -95,17 +90,189 @@ static float filter_taps_am[] = {
     0
 };
 
+// Split count samples starting at start into the lower and upper primary
+// sidebands with the complex bandpass pair (zero near the buffer edges).
+static void filter_sidebands_fm(const float complex *in, int start, int count,
+                                float complex *lb, float complex *ub)
+{
+    for (int t = 0; t < count; t++)
+    {
+        int i = start + t;
+        if (i < SB_FILTER_HALF || i >= FM_BUFFER_LEN - SB_FILTER_HALF)
+        {
+            lb[t] = 0.0f;
+            ub[t] = 0.0f;
+            continue;
+        }
+
+        const float complex *c = &in[i];
+        float cr = sb_cos_taps[SB_FILTER_HALF] * crealf(c[0]);
+        float ci = sb_cos_taps[SB_FILTER_HALF] * cimagf(c[0]);
+        float sr = 0.0f;
+        float si = 0.0f;
+        for (int d = 1; d <= SB_FILTER_HALF; d++)
+        {
+            float tc = sb_cos_taps[SB_FILTER_HALF - d];
+            float ts = sb_sin_taps[SB_FILTER_HALF - d];
+            float complex xm = c[-d];
+            float complex xp = c[d];
+            cr += tc * (crealf(xm) + crealf(xp));
+            ci += tc * (cimagf(xm) + cimagf(xp));
+            sr += ts * (crealf(xm) - crealf(xp));
+            si += ts * (cimagf(xm) - cimagf(xp));
+        }
+        lb[t] = CMPLXF(cr - si, ci + sr);
+        ub[t] = CMPLXF(cr + si, ci - sr);
+    }
+}
+
+static float median3(float a, float b, float c)
+{
+    return fmaxf(fminf(a, b), fminf(fmaxf(a, b), c));
+}
+
+// Copy the FM input (conjugated, as in the original acquisition path) and blank
+// short RF impulses before the FFT spreads them across every subcarrier: in each
+// quarter-symbol block, zero the samples whose power exceeds BLANK_THRESHOLD
+// times the median power of that block and its two neighbors.
+static void prepare_fm_buffer(const float complex *in, float complex *out)
+{
+    float blk_pwr[BLANK_BLOCKS];
+    float blk_max[BLANK_BLOCKS];
+
+    for (int k = 0; k < BLANK_BLOCKS; k++)
+    {
+        float sum = 0.0f, peak = 0.0f;
+        for (int i = k * BLANK_BLOCK; i < (k + 1) * BLANK_BLOCK; i++)
+        {
+            out[i] = conjf(in[i]);
+            float p = normf(out[i]);
+            sum += p;
+            peak = fmaxf(peak, p);
+        }
+        blk_pwr[k] = sum / BLANK_BLOCK;
+        blk_max[k] = peak;
+    }
+
+    for (int k = 0; k < BLANK_BLOCKS; k++)
+    {
+        float local = median3(blk_pwr[(k > 0) ? k - 1 : k], blk_pwr[k],
+                              blk_pwr[(k + 1 < BLANK_BLOCKS) ? k + 1 : k]);
+        float thresh = BLANK_THRESHOLD * local;
+        if (local <= 0.0f || blk_max[k] <= thresh)
+            continue;
+
+        for (int i = k * BLANK_BLOCK; i < (k + 1) * BLANK_BLOCK; i++)
+        {
+            if (normf(out[i]) > thresh)
+                out[i] = 0.0f;
+        }
+    }
+}
+
+// Normalized cyclic-prefix correlation of each sideband at offset i
+// (magnitude 1 when the prefix matches the end of the symbol perfectly).
+static void cp_corr_fm(const acquire_t *st, int i, float complex *lb, float complex *ub)
+{
+    float complex v_lb = 0, v_ub = 0;
+    float e_lb = 0, e_ub = 0;
+
+    for (int j = 0; j < st->cp; ++j)
+    {
+        float w = st->shape[j] * st->shape[j + st->fft];
+        int idx = (i + j) % st->fftcp;
+        v_lb += st->sums[idx] * w;
+        e_lb += st->eng[idx] * w;
+        v_ub += st->sums_ub[idx] * w;
+        e_ub += st->eng_ub[idx] * w;
+    }
+
+    *lb = (e_lb > 0) ? v_lb / e_lb : 0;
+    *ub = (e_ub > 0) ? v_ub / e_ub : 0;
+}
+
+// Find the cyclic-prefix correlation peak over one symbol period. Each sideband
+// is filtered out and normalized on its own before combining, so a strong host
+// or a one-sided adjacent channel cannot swamp the timing estimate.
+// Returns the coherence of the peak (0..1).
+static float find_cp_peak_fm(acquire_t *st, int *best_i, float complex *best_v)
+{
+    int i, j;
+
+    memset(st->sums, 0, sizeof(float complex) * st->fftcp);
+    memset(st->sums_ub, 0, sizeof(float complex) * st->fftcp);
+    memset(st->eng, 0, sizeof(float) * st->fftcp);
+    memset(st->eng_ub, 0, sizeof(float) * st->fftcp);
+
+    filter_sidebands_fm(st->buffer, 0, st->fft, st->sb_lb, st->sb_ub);
+    for (j = 0; j < ACQUIRE_SYMBOLS; ++j)
+    {
+        float pwr_lb = 0.0f, pwr_ub = 0.0f;
+
+        filter_sidebands_fm(st->buffer, j * st->fftcp + st->fft, st->fftcp,
+                            &st->sb_lb[st->fft], &st->sb_ub[st->fft]);
+
+        for (i = 0; i < st->fftcp; ++i)
+        {
+            pwr_lb += normf(st->sb_lb[i]);
+            pwr_ub += normf(st->sb_ub[i]);
+        }
+        float inv_lb = (pwr_lb > 0) ? st->fftcp / pwr_lb : 0;
+        float inv_ub = (pwr_ub > 0) ? st->fftcp / pwr_ub : 0;
+
+        for (i = 0; i < st->fftcp; ++i)
+        {
+            float complex al = st->sb_lb[i];
+            float complex bl = st->sb_lb[i + st->fft];
+            st->sums[i] += al * conjf(bl) * inv_lb;
+            st->eng[i] += 0.5f * (normf(al) + normf(bl)) * inv_lb;
+
+            float complex au = st->sb_ub[i];
+            float complex bu = st->sb_ub[i + st->fft];
+            st->sums_ub[i] += au * conjf(bu) * inv_ub;
+            st->eng_ub[i] += 0.5f * (normf(au) + normf(bu)) * inv_ub;
+        }
+
+        if (j + 1 < ACQUIRE_SYMBOLS)
+        {
+            memmove(st->sb_lb, &st->sb_lb[st->fftcp], sizeof(float complex) * st->fft);
+            memmove(st->sb_ub, &st->sb_ub[st->fftcp], sizeof(float complex) * st->fft);
+        }
+    }
+
+    float max_mag = -1.0f;
+    for (i = 0; i < st->fftcp; ++i)
+    {
+        float complex lb, ub;
+        cp_corr_fm(st, i, &lb, &ub);
+
+        float mag = normf(lb + ub);
+        if (mag > max_mag)
+        {
+            max_mag = mag;
+            *best_v = lb + ub;
+            *best_i = i;
+        }
+    }
+
+    return 0.5f * sqrtf(max_mag);
+}
+
 void acquire_process(acquire_t *st)
 {
     float complex max_v = 0, phase_increment;
     float angle, angle_diff, angle_factor, max_mag = -1.0f;
     int samperr = 0;
     int i, j, keep;
+    const int total_len = st->fftcp * (ACQUIRE_SYMBOLS + 1);
 
-    if (st->idx != (unsigned int)st->fftcp * (ACQUIRE_SYMBOLS + 1))
+    if (st->idx != (unsigned int)total_len)
         return;
 
     output_advance(st->input->output);
+
+    if (st->mode == NRSC5_MODE_FM)
+        prepare_fm_buffer(st->in_buffer, st->buffer);
 
     if (st->input->sync_state == SYNC_STATE_FINE)
     {
@@ -117,13 +284,23 @@ void acquire_process(acquire_t *st)
         angle = st->prev_angle + angle_diff;
         st->prev_angle = angle;
     }
+    else if (st->mode == NRSC5_MODE_FM)
+    {
+        find_cp_peak_fm(st, &samperr, &max_v);
+
+        angle_diff = cargf(max_v * cexpf(I * -st->prev_angle));
+        angle_factor = (st->input->sync_state == SYNC_STATE_COARSE && st->prev_angle != 0.0f) ? 0.5f : 1.0f;
+        angle = st->prev_angle + (angle_diff * angle_factor);
+        st->prev_angle = angle;
+        input_set_sync_state(st->input, SYNC_STATE_COARSE);
+    }
     else
     {
         float complex y;
-        for (i = 0; i < st->fftcp * (ACQUIRE_SYMBOLS + 1); i++)
+        for (i = 0; i < total_len; i++)
         {
-            fir_cf32_execute((st->mode == NRSC5_MODE_FM) ? st->filter_fm : st->filter_am, &st->in_buffer[i], &y);
-            st->buffer[i] = (st->mode == NRSC5_MODE_FM) ? conjf(y) : y;
+            fir_cf32_execute(st->filter_am, &st->in_buffer[i], &y);
+            st->buffer[i] = y;
         }
 
         memset(st->sums, 0, sizeof(float complex) * st->fftcp);
@@ -157,8 +334,8 @@ void acquire_process(acquire_t *st)
         input_set_sync_state(st->input, SYNC_STATE_COARSE);
     }
 
-    for (i = 0; i < st->fftcp * (ACQUIRE_SYMBOLS + 1); i++)
-        st->buffer[i] = (st->mode == NRSC5_MODE_FM) ? conjf(st->in_buffer[i]) : st->in_buffer[i];
+    if (st->mode == NRSC5_MODE_AM)
+        memcpy(st->buffer, st->in_buffer, sizeof(float complex) * total_len);
 
     sync_adjust(&st->input->sync, st->fftcp / 2 - samperr);
     angle -= 2 * (float)M_PI * st->cfo;
@@ -256,6 +433,7 @@ void acquire_process(acquire_t *st)
         sync_push(&st->input->sync, st->fftout);
     }
 
+
     keep = st->fftcp + (st->fftcp / 2 - samperr) + st->keep_extra;
     st->keep_extra = 0;
     memmove(&st->in_buffer[0], &st->in_buffer[st->idx - keep], sizeof(float complex) * keep);
@@ -271,6 +449,7 @@ void acquire_cfo_adjust(acquire_t *st, int cfo)
 {
     st->cfo += cfo;
 }
+
 
 unsigned int acquire_push(acquire_t *st, const float complex *buf, const unsigned int length)
 {
@@ -289,7 +468,6 @@ unsigned int acquire_push(acquire_t *st, const float complex *buf, const unsigne
 
 void acquire_reset(acquire_t *st)
 {
-    firdecim_cf32_reset(st->filter_fm);
     firdecim_cf32_reset(st->filter_am);
     st->idx = 0;
     st->prev_angle = 0;
@@ -309,7 +487,6 @@ void acquire_init(acquire_t *st, input_t *input)
 
     st->input = input;
 
-    st->filter_fm = firdecim_cf32_create(filter_taps_fm, sizeof(filter_taps_fm) / sizeof(filter_taps_fm[0]));
     st->filter_am = firdecim_cf32_create(filter_taps_am, sizeof(filter_taps_am) / sizeof(filter_taps_am[0]));
 
     pthread_mutex_lock(&fftw_mutex);
@@ -368,7 +545,6 @@ void acquire_set_mode(acquire_t *st, int mode)
 
 void acquire_free(acquire_t *st)
 {
-    firdecim_cf32_free(st->filter_fm);
     firdecim_cf32_free(st->filter_am);
 
     pthread_mutex_lock(&fftw_mutex);

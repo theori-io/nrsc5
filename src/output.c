@@ -614,6 +614,11 @@ static void parse_sig(output_t *st, uint8_t *buf, unsigned int len)
         {
         case 0x40:
         {
+            if (p + 3 > buf + len)
+            {
+                log_warn("invalid service record in SIG table");
+                goto done;
+            }
             uint16_t service_number = p[0] | (p[1] << 8);
             int service_idx;
 
@@ -647,7 +652,18 @@ static void parse_sig(output_t *st, uint8_t *buf, unsigned int len)
         case 0x60:
         {
             // length (1-byte) value (length - 1)
+            if (p + 1 > buf + len)
+            {
+                log_warn("invalid component record in SIG table");
+                goto done;
+            }
             uint8_t l = *p++;
+            if (p + (l - 1) > buf + len)
+            {
+                log_warn("invalid component record in SIG table");
+                goto done;
+            }
+
             if (service == NULL)
             {
                 log_warn("Invalid SIG data (%02X)", type);
@@ -655,10 +671,20 @@ static void parse_sig(output_t *st, uint8_t *buf, unsigned int len)
             }
             else if (type == 0x69)
             {
+                if (l < 2)
+                {
+                    log_warn("invalid component name record in SIG table");
+                    goto done;
+                }
                 service->name = iso_8859_1_to_utf_8(p + 1, l - 2);
             }
             else if (type == 0x67)
             {
+                if (l < 13)
+                {
+                    log_warn("invalid data service record in SIG table");
+                    goto done;
+                }
                 sig_component_t *comp;
                 uint8_t component_id = p[0];
                 int component_idx = find_component(service, component_id);
@@ -679,6 +705,11 @@ static void parse_sig(output_t *st, uint8_t *buf, unsigned int len)
             }
             else if (type == 0x66)
             {
+                if (l < 12)
+                {
+                    log_warn("invalid audio service record in SIG table");
+                    goto done;
+                }
                 sig_component_t *comp;
                 uint8_t component_id = p[0];
                 int component_idx = find_component(service, component_id);
@@ -931,7 +962,7 @@ static void process_port(output_t *st, uint16_t port_id, uint16_t seq, uint8_t *
             int num_fragments = (file->size + LOT_FRAGMENT_SIZE - 1) / LOT_FRAGMENT_SIZE;
             for (int i = 0; i < num_fragments; i++)
             {
-                if (file->fragments[i] == NULL)
+                if ((i >= MAX_LOT_FRAGMENTS) || (file->fragments[i] == NULL))
                 {
                     complete = 0;
                     break;
@@ -958,6 +989,11 @@ static void process_port(output_t *st, uint16_t port_id, uint16_t seq, uint8_t *
 
 void output_aas_push(output_t *st, uint8_t *buf, unsigned int len)
 {
+    if (len < 4)
+    {
+        log_warn("invalid AAS data");
+        return;
+    }
     uint16_t port = buf[0] | (buf[1] << 8);
     uint16_t seq = buf[2] | (buf[3] << 8);
     if (port == 0x5100 || (port >= 0x5201 && port <= 0x5207))

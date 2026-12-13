@@ -895,6 +895,7 @@ void nrsc5_report_sig(nrsc5_t *st, sig_service_t *services)
     nrsc5_event_t evt;
 
     evt.event = NRSC5_EVENT_SIG;
+    evt.sig.services = NULL;
 
     // convert internal structures to public structures
     for (unsigned int i = 0; i < MAX_SIG_SERVICES; i++)

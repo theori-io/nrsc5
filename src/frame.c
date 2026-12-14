@@ -428,7 +428,7 @@ static void process_fixed_ccc(frame_t *st, uint8_t *buf, unsigned int buflen, lo
         return;
     }
 
-    for (unsigned int i = 0; i < 4; i++)
+    for (unsigned int i = 0; i < MAX_FIXED_SUBCHANNELS; i++)
     {
         fixed_subchannel_t *subch = &ccc_data->subchannel[i];
         subch->mode = 0;
@@ -501,7 +501,7 @@ static size_t process_fixed_data(frame_t *st, size_t length, logical_channel_t l
     if (!ccc_data->fixed_ready)
         return p - st->buffer;
 
-    for (int i = 3; i >= 0; i--)
+    for (int i = MAX_FIXED_SUBCHANNELS - 1; i >= 0; i--)
     {
         fixed_subchannel_t *subch = &ccc_data->subchannel[i];
         int length = subch->length;

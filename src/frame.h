@@ -5,6 +5,7 @@
 #define MAX_AAS_LEN 8212
 #define RS_BLOCK_LEN 255
 #define RS_CODEWORD_LEN 96
+#define MAX_FIXED_SUBCHANNELS 4
 
 typedef struct
 {
@@ -33,7 +34,7 @@ typedef struct
     unsigned int sync_count;
     uint8_t ccc_buf[32];
     int ccc_idx;
-    fixed_subchannel_t subchannel[4];
+    fixed_subchannel_t subchannel[MAX_FIXED_SUBCHANNELS];
     int fixed_ready;
 } ccc_data_t;
 

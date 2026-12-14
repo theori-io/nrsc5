@@ -748,9 +748,17 @@ void frame_push(frame_t *st, uint8_t *bits, size_t length, logical_channel_t lc)
     if (fuzzy_pci(header, pci_len, &pci) < 0)
     {
         if (lc == P1_LOGICAL_CHANNEL)
-            input_set_sync_state(st->input, SYNC_STATE_NONE);
+        {
+            if (st->input->radio->mode == NRSC5_MODE_FM)
+                sync_p1_frame_bad(&st->input->sync);
+            else
+                input_set_sync_state(st->input, SYNC_STATE_NONE);
+        }
         return;
     }
+
+    if (lc == P1_LOGICAL_CHANNEL && st->input->radio->mode == NRSC5_MODE_FM)
+        sync_p1_frame_ok(&st->input->sync);
     
     frame_process(st, ptr - st->buffer, lc, pci);
 }

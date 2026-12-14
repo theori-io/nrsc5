@@ -195,7 +195,16 @@ void input_set_sync_state(input_t *st, unsigned int new_state)
         return;
 
     if (st->sync_state == SYNC_STATE_FINE)
+    {
         nrsc5_report_lost_sync(st->radio);
+        if (st->radio->mode == NRSC5_MODE_FM)
+        {
+            // Start the next FM acquisition from scratch.
+            st->acq.prev_angle = 0;
+            st->acq.cfo = 0;
+            sync_reset(&st->sync);
+        }
+    }
     if (new_state == SYNC_STATE_FINE)
     {
         float freq_offset = (st->acq.prev_angle - 2 * (float)M_PI * st->acq.cfo)

@@ -846,8 +846,8 @@ index 56ae310..2c7ae05 100644
 +    if (hDecoder->element_output_channels[hDecoder->fr_ch_ele] == 2)
 +    {
 +        /* this might be faulty when pce_set is true */
-+        hDecoder->internal_channel[channels] = channels;
-+        hDecoder->internal_channel[channels+1] = channels+1;
++        hDecoder->internal_channel[channels] = channels+1;
++        hDecoder->internal_channel[channels+1] = channels;
 +    } else {
 +        hDecoder->internal_channel[channels] = channels;
 +    }

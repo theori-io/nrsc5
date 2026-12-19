@@ -44,6 +44,13 @@ static int is_crc_ok(const packet_t* pkt)
     return !(pkt->flags & PACKET_FLAG_CRC_ERROR);
 }
 
+static void pkt_reset(packet_t* pkt)
+{
+    pkt->size = 0;
+    pkt->flags = PACKET_FLAG_NONE;
+    pkt->shape = PACKET_NONE;
+}
+
 void output_push(output_t *st, const packet_ref_t* ref)
 {
     elastic_buffer_t *elastic = &st->elastic[ref->program][ref->stream_id];
@@ -51,6 +58,13 @@ void output_push(output_t *st, const packet_ref_t* ref)
 
     if (ref->stream_id != 0)
         return; // TODO: Process enhanced stream
+
+    if (ref->size > sizeof(pkt->data))
+    {
+        log_warn("Audio packet too large (%u bytes)", ref->size);
+        pkt_reset(pkt);
+        return;
+    }
 
     if (pkt->shape == PACKET_FULL)
         log_warn("Packet %d already exists in elastic buffer for program %d, stream %d. Overwriting.", ref->seq, ref->program, ref->stream_id);
@@ -62,6 +76,12 @@ void output_push(output_t *st, const packet_ref_t* ref)
 
         if (is_crc_ok(pkt))
         {
+            if (pkt->size > sizeof(pkt->data) - ref->size)
+            {
+                log_warn("Audio packet halves exceed buffer (%u + %u bytes)", pkt->size, ref->size);
+                pkt_reset(pkt);
+                return;
+            }
             memcpy(pkt->data + pkt->size, ref->data, ref->size);
             pkt->size += ref->size;
         }
@@ -88,13 +108,6 @@ void output_push(output_t *st, const packet_ref_t* ref)
             pkt->size = 0;
         }
     }
-}
-
-static void pkt_reset(packet_t* pkt)
-{
-    pkt->size = 0;
-    pkt->flags = PACKET_FLAG_NONE;
-    pkt->shape = PACKET_NONE;
 }
 
 void output_advance(output_t *st)

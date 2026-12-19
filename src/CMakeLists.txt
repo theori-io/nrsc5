@@ -93,6 +93,18 @@ if (BUILTIN_LIBRARIES)
     add_dependencies(nrsc5_static ${BUILTIN_LIBRARIES})
 endif ()
 
+if (BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable (test_output_packets ../tests/output_packets.c)
+    target_include_directories (test_output_packets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries (test_output_packets nrsc5_static)
+    add_test (NAME output_packets COMMAND test_output_packets)
+
+    add_executable (test_frame_packet_join ../tests/frame_packet_join.c)
+    target_include_directories (test_frame_packet_join PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries (test_frame_packet_join nrsc5_static)
+    add_test (NAME frame_packet_join COMMAND test_frame_packet_join)
+endif ()
+
 if (BUILD_CLI)
     add_executable (
         app

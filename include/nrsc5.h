@@ -108,8 +108,7 @@ struct nrsc5_sig_component_t
          */
         struct {
             uint16_t port;  /**< distinguishes packets for this service */
-            /** e.g. NRSC5_SERVICE_DATA_TYPE_AUDIO_RELATED_DATA */
-            uint16_t service_data_type;
+            uint16_t service_data_type; /**< e.g. NRSC5_SERVICE_DATA_TYPE_AUDIO_RELATED_DATA */
             uint8_t type;   /**< NRSC5_AAS_TYPE_STREAM, NRSC5_AAS_TYPE_PACKET, or NRSC5_AAS_TYPE_LOT */
             uint32_t mime;  /**< content, e.g. NRSC5_MIME_STATION_LOGO */
         } data;
@@ -359,14 +358,14 @@ typedef struct nrsc5_id3_comment_t nrsc5_id3_comment_t;
 enum
 {
     NRSC5_PKT_FLAGS_NONE = 0,
-    NRSC5_PKT_FLAGS_CRC_ERROR = 1 << 0, /** Failed the CRC check. Could be corrupted packet. */
+    NRSC5_PKT_FLAGS_CRC_ERROR = 1 << 0, /**< Failed the CRC check. Could be corrupted packet. */
 };
 
 enum
 {
     NRSC5_AUDIO_FLAGS_NONE = 0,
-    NRSC5_AUDIO_FLAGS_UNAVAILABLE = 1 << 0 /** Digital audio was currently unavailable. */,
-    NRSC5_AUDIO_FLAGS_DECODING_ERROR = 1 << 1, /** Failed audio decoding. */
+    NRSC5_AUDIO_FLAGS_UNAVAILABLE = 1 << 0 /**< Digital audio was currently unavailable. */,
+    NRSC5_AUDIO_FLAGS_DECODING_ERROR = 1 << 1, /**< Failed audio decoding. */
 };
 
 /**  Incoming event from receiver.
@@ -437,13 +436,13 @@ struct nrsc5_event_t
             unsigned int program;
             const uint8_t *data;
             size_t count;
-            unsigned int flags; /** The specific status of the hdc packet. Example `NRSC5_PKT_FLAGS_CRC_ERROR` **/
+            unsigned int flags; /**< The specific status of the HDC packet, e.g. `NRSC5_PKT_FLAGS_CRC_ERROR` **/
         } hdc;
         struct {
             unsigned int program;
             const int16_t *data;
             size_t count;
-            unsigned int flags; /** The specific status of the audio sample. Example `NRSC5_AUDIO_FLAGS_DECODING_ERROR` **/
+            unsigned int flags; /**< The specific status of the audio sample, e.g. `NRSC5_AUDIO_FLAGS_DECODING_ERROR` **/
         } audio;
         struct {
             unsigned int program;

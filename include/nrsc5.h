@@ -12,8 +12,7 @@
  * Useful information about the protocol is provided in standards
  * documents available from https://www.nrscstandards.org/
  *
- * Note: this documentation was *not* written by the authors of **nrsc5**;
- * its accuracy cannot be guaranteed.
+ * Note: All strings returned by the API are encoded as UTF-8.
  */
 
 #include <stdint.h>
@@ -28,16 +27,16 @@
 #define NRSC5_SCAN_END   107.9e6
 #define NRSC5_SCAN_SKIP    0.2e6
 
-#define NRSC5_MIME_PRIMARY_IMAGE    0xBE4B7536 /**< MIME type for album art */
-#define NRSC5_MIME_STATION_LOGO     0xD9C72536 /**< MIME type for station logo */
+#define NRSC5_MIME_PRIMARY_IMAGE    0xBE4B7536 /**< MIME type hash for album art */
+#define NRSC5_MIME_STATION_LOGO     0xD9C72536 /**< MIME type hash for station logo */
 #define NRSC5_MIME_NAVTEQ           0x2D42AC3E
 #define NRSC5_MIME_HERE_TPEG        0x82F03DFC
 #define NRSC5_MIME_HERE_IMAGE       0xB7F03DFC
 #define NRSC5_MIME_HD_TMC           0xEECB55B6
-#define NRSC5_MIME_HDC              0x4DC66C5A /**< MIME type for HD Codec audio */
-#define NRSC5_MIME_TEXT             0xBB492AAC /**< MIME type for text file */
-#define NRSC5_MIME_JPEG             0x1E653E9C /**< MIME type for JPEG image */
-#define NRSC5_MIME_PNG              0x4F328CA0 /**< MIME type for PNG image */
+#define NRSC5_MIME_HDC              0x4DC66C5A /**< MIME type hash for HDC audio */
+#define NRSC5_MIME_TEXT             0xBB492AAC /**< MIME type hash for text file */
+#define NRSC5_MIME_JPEG             0x1E653E9C /**< MIME type hash for JPEG image */
+#define NRSC5_MIME_PNG              0x4F328CA0 /**< MIME type hash for PNG image */
 #define NRSC5_MIME_TTN_TPEG_1       0xB39EBEB2
 #define NRSC5_MIME_TTN_TPEG_2       0x4EB03469
 #define NRSC5_MIME_TTN_TPEG_3       0x52103469
@@ -54,7 +53,7 @@
 #define NRSC5_SAMPLE_RATE_NATIVE_FM  744187.5         /**< Sample rate at which nrsc5_pipe_samples_cs16() & nrsc5_pipe_samples_cf32() expects samples (FM only) */
 #define NRSC5_SAMPLE_RATE_NATIVE_AM  46511.71875      /**< Sample rate at which nrsc5_pipe_samples_cs16() & nrsc5_pipe_samples_cf32() expects samples (AM only) */
 #define NRSC5_SAMPLE_RATE_CS16_FM  NRSC5_SAMPLE_RATE_NATIVE_FM    /**< DEPRECATED: use `NRSC5_SAMPLE_RATE_NATIVE_FM` instead */
-#define NRSC5_SAMPLE_RATE_CS16_AM  NRSC5_SAMPLE_RATE_NATIVE_AM      /**< DEPRECATED: use `NRSC5_SAMPLE_RATE_NATIVE_AM` instead */
+#define NRSC5_SAMPLE_RATE_CS16_AM  NRSC5_SAMPLE_RATE_NATIVE_AM    /**< DEPRECATED: use `NRSC5_SAMPLE_RATE_NATIVE_AM` instead */
 #define NRSC5_SAMPLE_RATE_AUDIO    44100              /**< Sample rate of outgoing audio */
 
 #define NRSC5_DEVICE_VERSION_LENGTH 4          /**< Length of Core Version & Manufacturer Version in SIS Parameter messages. */
@@ -91,33 +90,33 @@ enum
     NRSC5_AAS_TYPE_LOT = 3
 };
 
-/**  Represents a service component.
+/**  Represents a SIG service component.
  *
  * An element of a linked list that accompanies a nrsc5_sig_service_t
- * describing a component of a SIG record. This provides further
+ * describing a component of a SIG service. This provides further
  * information about the audio or data in the channel.
  */
 struct nrsc5_sig_component_t
 {
-    struct nrsc5_sig_component_t *next;  /**< Pointer to next element or NULL */
-    uint8_t type; /**< NRSC5_SIG_SERVICE_AUDIO or NRSC5_SIG_SERVICE_DATA */
-    uint8_t id;   /**< Component identifier, 0, 1, 2,... */
+    struct nrsc5_sig_component_t *next;  /**< Pointer to the next SIG component, or NULL if this is the last component */
+    uint8_t type; /**< SIG component type: `NRSC5_SIG_SERVICE_AUDIO` or `NRSC5_SIG_SERVICE_DATA` */
+    uint8_t id;   /**< SIG component id: 0, 1, 2, ... */
     union
     {
         /*! Data service information
          */
         struct {
-            uint16_t port;  /**< distinguishes packets for this service */
-            uint16_t service_data_type; /**< e.g. NRSC5_SERVICE_DATA_TYPE_AUDIO_RELATED_DATA */
-            uint8_t type;   /**< NRSC5_AAS_TYPE_STREAM, NRSC5_AAS_TYPE_PACKET, or NRSC5_AAS_TYPE_LOT */
-            uint32_t mime;  /**< content, e.g. NRSC5_MIME_STATION_LOGO */
+            uint16_t port;  /**< port number for this component */
+            uint16_t service_data_type; /**< e.g. `NRSC5_SERVICE_DATA_TYPE_AUDIO_RELATED_DATA` */
+            uint8_t type;   /**< data component type: `NRSC5_AAS_TYPE_STREAM`, `NRSC5_AAS_TYPE_PACKET`, or `NRSC5_AAS_TYPE_LOT` */
+            uint32_t mime;  /**< MIME type hash of the data component, e.g. `NRSC5_MIME_STATION_LOGO` */
         } data;
         /*! Audio service information
          */
         struct {
-            uint8_t port;   /**< distinguishes packets for this service */
-            uint8_t type;   /**< program type, e.g. NRSC5_PROGRAM_TYPE_JAZZ */
-            uint32_t mime;  /**< content, e.g. NRSC5_MIME_HDC */
+            uint8_t port;   /**< port number for this component */
+            uint8_t type;   /**< program type, e.g. `NRSC5_PROGRAM_TYPE_JAZZ` */
+            uint32_t mime;  /**< MIME type hash of the audio component, e.g. `NRSC5_MIME_HDC` */
         } audio;
     };
 };
@@ -137,22 +136,22 @@ enum
  * Element of a linked list that will accompany an NRSC5_EVENT_SIG type event.
  * Each element describes a channel (audio or data), with a name, e.g. "MPS"
  * is used to indicate main program service, "SPS1" to indicate
- * supplemental program service 1.  Each service may include a linked
- * list of type nrsc5_sig_component_t describing its components, which
+ * supplemental program service 1.  Each service includes a linked
+ * list of type `nrsc5_sig_component_t` describing its components, which
  * may include both audio and other data.
  *
  * Note: Stations which have only a single audio program and no data services
  * may not broadcast a SIG table. Applications should not assume that a SIG
  * table will be present. Information about audio services can be obtained
- * from PDU headers (reported in NRSC5_EVENT_AUDIO_SERVICE events) instead.
+ * from PDU headers (reported in `NRSC5_EVENT_AUDIO_SERVICE` events) instead.
  */
 struct nrsc5_sig_service_t
 {
-    struct nrsc5_sig_service_t *next; /**< Pointer to next element or NULL */
-    uint8_t type;      /**< NRSC5_SIG_SERVICE_AUDIO or NRSC5_SIG_SERVICE_DATA */
-    uint16_t number;   /**< Channel number: 1,2,3,4 */
-    const char *name;  /**< Channel name, e.g. "MPS" or "SPS1" */
-    nrsc5_sig_component_t *components; /**< Head of linked list of components */
+    struct nrsc5_sig_service_t *next; /**< Pointer to the next SIG service, or NULL if this is the last service */
+    uint8_t type;      /**< SIG service type: `NRSC5_SIG_SERVICE_AUDIO` or `NRSC5_SIG_SERVICE_DATA` */
+    uint16_t number;   /**< Service number: 1, 2, 3, 4, ... */
+    const char *name;  /**< Service name, e.g. "MPS" or "SPS1" */
+    nrsc5_sig_component_t *components; /**< Head of the linked list of components */
     nrsc5_sig_component_t *audio_component; /**< Direct link to the audio component of an audio service, or NULL for a data service */
 };
 /**
@@ -275,22 +274,15 @@ enum
 };
 
 /**
- * Station Information Service *Audio* service descriptor. This is a
- * linked list element that may point to further audio service
- * descriptor elements.  Refer to NRSC-5 document SY_IDD_1020s.
- *
- * Note: Not all stations broadcast SIS audio service descriptors, so
- * applications should not assume that they will be present. Audio service
- * data from PDU headers (reported in NRSC5_EVENT_AUDIO_SERVICE events) can
- * be used instead.
+ * DEPRECATED: Use `NRSC5_EVENT_AUDIO_SERVICE_DESCRIPTOR` events instead.
  */
 struct nrsc5_sis_asd_t
 {
-    struct nrsc5_sis_asd_t *next; /**< Pointer to next element or NULL */
-    unsigned int program;     /**< program number 0, 1, ..., 7 */
-    unsigned int access;      /**< NRSC5_ACCESS_PUBLIC or NRSC5_ACCESS_RESTRICTED */
-    unsigned int type;        /**< program type, e.g. NRSC5_PROGRAM_TYPE_JAZZ */
-    unsigned int sound_exp;   /**< 0 is none, 2 is Dolby Pro Logic II Surround */
+    struct nrsc5_sis_asd_t *next;
+    unsigned int program;
+    unsigned int access;
+    unsigned int type;
+    unsigned int sound_exp;
 };
 /**
  * Defines a typename for struct nrsc5_sis_asd_t
@@ -321,18 +313,14 @@ enum
 };
 
 /**
- * Station Information Service *Data* service descriptor. This is a
- * linked list element that may point to further data service descriptors
- * via `next` member if not `NULL`.  See
- * nrsc5_service_data_type_name() for named types of data.
- * Refer to NRSC-5 document SY_IDD_1020s.
+ * DEPRECATED: Use `NRSC5_EVENT_DATA_SERVICE_DESCRIPTOR` events instead.
  */
 struct nrsc5_sis_dsd_t
 {
-    struct nrsc5_sis_dsd_t *next; /**< Pointer to next element or NULL */
-    unsigned int access;  /**< NRSC5_ACCESS_PUBLIC or NRSC5_ACCESS_RESTRICTED */
-    unsigned int type;    /**< data service type, e.g. NRSC5_SERVICE_DATA_TYPE_TEXT */
-    uint32_t mime_type;   /**< MIME type, e.g. `NRSC5_MIME_TEXT` */
+    struct nrsc5_sis_dsd_t *next;
+    unsigned int access;
+    unsigned int type;
+    uint32_t mime_type;
 };
 /**
  * Defines a typename for struct nrsc5_sis_dsd_t
@@ -345,10 +333,10 @@ typedef struct nrsc5_sis_dsd_t nrsc5_sis_dsd_t;
 * Refer to HD-Radio document SY_IDD_1028s.
 */
 struct nrsc5_id3_comment_t {
-    struct nrsc5_id3_comment_t *next; /**< Pointer to next element or NULL */
-    char *lang; /**< language code, e.g. "eng" */
-    char *short_content_desc; /**< short content description */
-    char *full_text; /**< full text */
+    struct nrsc5_id3_comment_t *next; /**< Pointer to the next comment, or NULL if this is the last comment */
+    char *lang;                       /**< language code, e.g. "eng" */
+    char *short_content_desc;         /**< short content description */
+    char *full_text;                  /**< full text */
 };
 /**
  * Defines a typename for struct nrsc5_id3_comment_t
@@ -364,7 +352,7 @@ enum
 enum
 {
     NRSC5_AUDIO_FLAGS_NONE = 0,
-    NRSC5_AUDIO_FLAGS_UNAVAILABLE = 1 << 0 /**< Digital audio was currently unavailable. */,
+    NRSC5_AUDIO_FLAGS_UNAVAILABLE = 1 << 0     /**< Digital audio was currently unavailable. */,
     NRSC5_AUDIO_FLAGS_DECODING_ERROR = 1 << 1, /**< Failed audio decoding. */
 };
 
@@ -414,8 +402,8 @@ struct nrsc5_event_t
     union
     {
         struct {
-            const void *data;
-            size_t count;
+            const void *data;  /**< 8-bit unsigned I/Q samples */
+            size_t count;      /**< length of the `data` array */
         } iq;
         struct {
             float freq_offset; /**< Frequency offset in Hz */
@@ -426,73 +414,73 @@ struct nrsc5_event_t
             int rdbi;          /**< Reduced Digital Bandwidth Indicator (AM only; set to -1 for FM) */
         } sync;
         struct {
-            float cber;
+            float cber;   /**< channel bit error rate, calculated by counting the number of bit errors corrected during channel decoding */
         } ber;
         struct {
             float lower;  /**< Modulation error ratio of the lower sideband in dB. Note that the NRSC-5 standard defines FM signals to be spectrally inverted, so the lower sideband is the one that is higher in frequency. AM signals are not inverted. */
             float upper;  /**< Modulation error ratio of the upper sideband in dB. Note that the NRSC-5 standard defines FM signals to be spectrally inverted, so the upper sideband is the one that is lower in frequency. AM signals are not inverted. */
         } mer;
         struct {
-            unsigned int program;
-            const uint8_t *data;
-            size_t count;
-            unsigned int flags; /**< The specific status of the HDC packet, e.g. `NRSC5_PKT_FLAGS_CRC_ERROR` **/
+            unsigned int program; /**< program number 0, 1, ..., 7 */
+            const uint8_t *data;  /**< HDC packet data */
+            size_t count;         /**< length of the `data` array */
+            unsigned int flags;   /**< The specific status of the HDC packet, e.g. `NRSC5_PKT_FLAGS_CRC_ERROR` **/
         } hdc;
         struct {
-            unsigned int program;
-            const int16_t *data;
-            size_t count;
-            unsigned int flags; /**< The specific status of the audio sample, e.g. `NRSC5_AUDIO_FLAGS_DECODING_ERROR` **/
+            unsigned int program; /**< program number 0, 1, ..., 7 */
+            const int16_t *data;  /**< signed 16-bit stereo audio samples */
+            size_t count;         /**< length of the `data` array */
+            unsigned int flags;   /**< The specific status of the audio sample, e.g. `NRSC5_AUDIO_FLAGS_DECODING_ERROR` **/
         } audio;
         struct {
-            unsigned int program;
-            const char *title;
-            const char *artist;
-            const char *album;
-            const char *genre;
+            unsigned int program; /**< program number 0, 1, ..., 7 */
+            const char *title;    /**< Value of the TIT2 tag, or `NULL` if no TIT2 tag is present. */
+            const char *artist;   /**< Value of the TPE1 tag, or `NULL` if no TPE1 tag is present. */
+            const char *album;    /**< Value of the TALB tag, or `NULL` if no TALB tag is present. */
+            const char *genre;    /**< Value of the TCON tag, or `NULL` if no TCON tag is present. */
             struct {
-                const char *owner;
-                const char *id;
+                const char *owner; /**< Owner identifier from the UFID tag, or `NULL` if no UFID tag is present. */
+                const char *id;    /**< Identifier from the UFID tag, or `NULL` if no UFID tag is present. */
             } ufid;
             struct {
-                uint32_t mime;
-                int param;
-                int lot;
+                uint32_t mime; /**< MIME type hash of the content stream, e.g. `NRSC5_MIME_PRIMARY_IMAGE` or `NRSC5_MIME_STATION_LOGO`. Set to 0 if no XHDR tag is present. */
+                int param;     /**< "Parameter" value of the XHDR tag. 0 means "display album art", and 1 means "display station logo". Set to -1 if no XHDR tag is present. */
+                int lot;       /**< LOT id of the album art to be displayed. Set to -1 if no XHDR tag is present, or if the "parameter" value is 1 for station logo. */
             } xhdr;
-            nrsc5_id3_comment_t *comments;
+            nrsc5_id3_comment_t *comments; /**< head of the linked list of COMM (comment) tags */
             struct
             {
-                char *price;            /**< price of the product */
-                char *contact_url;      /**< URL for contacting the seller */
-                char *seller;           /**< Name of the seller */
-                char *description;      /**< Short description of the product */
-                uint8_t received_as;    /**< How audio is delivered when bought */
-                struct tm *valid_until; /**< Date when the price expires. Note that only the `tm_year`, `tm_mon`, and `tm_mday` fields are set. */
+                char *price;            /**< Price of the product, or `NULL` if no COMR tag is present. */
+                char *contact_url;      /**< URL for contacting the seller, or `NULL` if no COMR tag is present. */
+                char *seller;           /**< Name of the seller, or `NULL` if no COMR tag is present. */
+                char *description;      /**< Short description of the product, or `NULL` if no COMR tag is present. */
+                uint8_t received_as;    /**< How audio is delivered when bought, or 0 if no COMR tag is present. */
+                struct tm *valid_until; /**< Date when the price expires, or `{0}` if no COMR tag is present. Note that only the `tm_year`, `tm_mon`, and `tm_mday` fields are set. */
             } commercial;
         } id3;
         struct {
-            uint16_t port;  /**< DEPRECATED: Use `component->data.port` instead */
-            uint16_t seq;
-            unsigned int size;
-            uint32_t mime;  /**< DEPRECATED: Use `component->data.mime` instead */
-            const uint8_t *data;
-            nrsc5_sig_service_t *service;
-            nrsc5_sig_component_t *component;
+            uint16_t port;                    /**< DEPRECATED: Use `component->data.port` instead */
+            uint16_t seq;                     /**< sequence number of this chunk of stream data */
+            unsigned int size;                /**< length of the `data` array */
+            uint32_t mime;                    /**< DEPRECATED: Use `component->data.mime` instead */
+            const uint8_t *data;              /**< stream data payload */
+            nrsc5_sig_service_t *service;     /**< the SIG service this stream data belongs to */
+            nrsc5_sig_component_t *component; /**< the SIG component this stream data belongs to */
         } stream;
         struct {
-            uint16_t port;  /**< DEPRECATED: Use `component->data.port` instead */
-            uint16_t seq;
-            unsigned int size;
-            uint32_t mime;  /**< DEPRECATED: Use `component->data.mime` instead */
-            const uint8_t *data;
-            nrsc5_sig_service_t *service;
-            nrsc5_sig_component_t *component;
+            uint16_t port;                    /**< DEPRECATED: Use `component->data.port` instead */
+            uint16_t seq;                     /**< sequence number of this packet */
+            unsigned int size;                /**< length of the `data` array */
+            uint32_t mime;                    /**< DEPRECATED: Use `component->data.mime` instead */
+            const uint8_t *data;              /**< packet data payload */
+            nrsc5_sig_service_t *service;     /**< the SIG service this packet data belongs to */
+            nrsc5_sig_component_t *component; /**< the SIG component this packet data belongs to */
         } packet;
         struct {
             uint16_t port;                    /**< DEPRECATED: Use `component->data.port` instead */
             unsigned int lot;                 /**< LOT id of the file */
             unsigned int size;                /**< number of bytes in the file */
-            uint32_t mime;                    /**< MIME type of the file, e.g. NRSC5_MIME_PNG */
+            uint32_t mime;                    /**< MIME type hash of the file, e.g. `NRSC5_MIME_PNG` */
             const char *name;                 /**< filename */
             const uint8_t *data;              /**< contents of the file (if the event type is NRSC5_EVENT_LOT), or NULL (if the event type is NRSC5_EVENT_LOT_HEADER) */
             struct tm *expiry_utc;            /**< time after which the file should be deleted */
@@ -521,66 +509,66 @@ struct nrsc5_event_t
             unsigned int latency;       /**< audio codec latency, in audio frame periods. See SY_IDD_1017s Table 5-1. */
         } audio_service;
         struct {
-            nrsc5_sig_service_t *services;
+            nrsc5_sig_service_t *services; /**< head of the linked list of SIG services */
         } sig;
         struct {
-            const char *country_code;
-            int fcc_facility_id;
-            const char *name;
-            const char *slogan;
-            const char *message;
-            const char *alert;
-            float latitude;
-            float longitude;
-            int altitude;
-            nrsc5_sis_asd_t *audio_services;
-            nrsc5_sis_dsd_t *data_services;
-            const uint8_t *alert_cnt;
-            int alert_cnt_length;
-            int alert_category1;
-            int alert_category2;
-            int alert_location_format;
-            int alert_num_locations;
-            const int *alert_locations;
+            const char *country_code;         /**< DEPRECATED: Use `station_id->country_code` instead */
+            int fcc_facility_id;              /**< DEPRECATED: Use `station_id->fcc_facility_id` instead */
+            const char *name;                 /**< DEPRECATED: Use `station_name->name` instead */
+            const char *slogan;               /**< DEPRECATED: Use `station_slogan->slogan` instead */
+            const char *message;              /**< DEPRECATED: Use `station_message->message` instead */
+            const char *alert;                /**< DEPRECATED: Use `emergency_alert->message` instead */
+            float latitude;                   /**< DEPRECATED: Use `station_location->latitude` instead */
+            float longitude;                  /**< DEPRECATED: Use `station_location->longitude` instead */
+            int altitude;                     /**< DEPRECATED: Use `station_location->altitude` instead */
+            nrsc5_sis_asd_t *audio_services;  /**< DEPRECATED: Use `asd` instead */
+            nrsc5_sis_dsd_t *data_services;   /**< DEPRECATED: Use `dsd` instead */
+            const uint8_t *alert_cnt;         /**< DEPRECATED: Use `emergency_alert->control_data` instead */
+            int alert_cnt_length;             /**< DEPRECATED: Use `emergency_alert->control_data_length` instead */
+            int alert_category1;              /**< DEPRECATED: Use `emergency_alert->category1` instead */
+            int alert_category2;              /**< DEPRECATED: Use `emergency_alert->category2` instead */
+            int alert_location_format;        /**< DEPRECATED: Use `emergency_alert->location_format` instead */
+            int alert_num_locations;          /**< DEPRECATED: Use `emergency_alert->num_locations` instead */
+            const int *alert_locations;       /**< DEPRECATED: Use `emergency_alert->locations` instead */
         } sis;
         struct {
-            const char *country_code;
-            int fcc_facility_id;
+            const char *country_code;  /**< two-letter ISO country code */
+            int fcc_facility_id;       /**< FCC facility id */
         } station_id;
         struct {
-            const char *name;
+            const char *name;     /**< station name */
         } station_name;
         struct {
-            const char *slogan;
+            const char *slogan;   /**< station slogan */
         } station_slogan;
         struct {
-            const char *message;
+            const char *message;  /**< station message */
         } station_message;
         struct {
-            float latitude;
-            float longitude;
-            int altitude;
+            float latitude;  /**< latitude of the broadcast antenna feedpoint */
+            float longitude; /**< longitude of the broadcast antenna feedpoint */
+            int altitude;    /**< altitude of the broadcast antenna feedpoint */
         } station_location;
         struct {
-            unsigned int program;     /**< program number 0, 1, ..., 7 */
-            unsigned int access;      /**< NRSC5_ACCESS_PUBLIC or NRSC5_ACCESS_RESTRICTED */
-            unsigned int type;        /**< program type, e.g. NRSC5_PROGRAM_TYPE_JAZZ */
-            unsigned int sound_exp;   /**< 0 is none, 2 is Dolby Pro Logic II Surround */        
+            unsigned int program;    /**< program number 0, 1, ..., 7 */
+            unsigned int access;     /**< `NRSC5_ACCESS_PUBLIC` or `NRSC5_ACCESS_RESTRICTED` */
+            unsigned int type;       /**< program type, e.g. `NRSC5_PROGRAM_TYPE_JAZZ` */
+            unsigned int sound_exp;  /**< applied sound experience: e.g. 0 = none, 2 = Dolby Pro Logic II Surround */        
         } asd;
         struct {
-            unsigned int access;  /**< NRSC5_ACCESS_PUBLIC or NRSC5_ACCESS_RESTRICTED */
-            unsigned int type;    /**< data service type, e.g. NRSC5_SERVICE_DATA_TYPE_TEXT */
-            uint32_t mime_type;   /**< MIME type, e.g. `NRSC5_MIME_TEXT` */        
+            unsigned int access;  /**< `NRSC5_ACCESS_PUBLIC` or `NRSC5_ACCESS_RESTRICTED` */
+            unsigned int type;    /**< data service type, e.g. `NRSC5_SERVICE_DATA_TYPE_TEXT` */
+            uint32_t mime_type;   /**< least significant 12 bits of the MIME type hash, e.g. 0xEB2 */
         } dsd;
         struct {
-            const char *message;
-            const uint8_t *control_data;
-            int control_data_length;
-            int category1;
-            int category2;
-            int location_format;
-            int num_locations;
-            const int *locations;
+            const char *message;         /**< text of the emergency alert */
+            const uint8_t *control_data; /**< raw control data bytes */
+            int control_data_length;     /**< length of the `control_data` array */
+            int category1;               /**< alert category 1, e.g. `NRSC5_ALERT_CATEGORY_WEATHER` */
+            int category2;               /**< alert category 2, e.g. `NRSC5_ALERT_CATEGORY_SAFETY` */
+            int location_format;         /**< location format: `NRSC5_LOCATION_FORMAT_SAME`, `NRSC5_LOCATION_FORMAT_FIPS`, or `NRSC5_LOCATION_FORMAT_ZIP` */
+            int num_locations;           /**< length of the `locations` array */
+            const int *locations;        /**< list of affected locations */
         } emergency_alert;
         struct {
             int image_type;      /**< NRSC5_HERE_IMAGE_TRAFFIC or NRSC5_HERE_IMAGE_WEATHER */
@@ -617,9 +605,9 @@ struct nrsc5_event_t
             int manufacturer_status;                               /**< Manufacturer Version status. 0 (Commercial Release), 1 (Engineering Release), 2 (Patch). */
         } importer_info;
         struct {
-            int pending_offset;           /**< Future GPS-UTC offset in seconds. Meant to be broadcasted months before the leap seconds and a few hours afterward. */
-            int current_offset;           /**< Current GPS-UTC offset in seconds. */
-            unsigned int pending_alfn;    /**< ALFN representing the GPS time of a pending leap second adjustment, or 0 if a leap second is not pending.*/
+            int pending_offset;        /**< Future GPS-UTC offset in seconds. Meant to be broadcasted months before the leap seconds and a few hours afterward. */
+            int current_offset;        /**< Current GPS-UTC offset in seconds. */
+            unsigned int pending_alfn; /**< ALFN representing the GPS time of a pending leap second adjustment, or 0 if a leap second is not pending.*/
         } leap_second_offset;
         struct {
             int utc_offset;    /**< Local Time Zone UTC Offset in minutes. */
@@ -718,6 +706,8 @@ NRSC5_API int nrsc5_open(nrsc5_t **st, int device_index);
  * @param[in]  fp  FILE pointer handle with nrsc5 data
  * @return 0 on success, nonzero on error
  *
+ * Other session options are initialized to defaults, e.g. mode to FM.
+ * It creates (but does not start) a worker thread.
  */
 NRSC5_API int nrsc5_open_file(nrsc5_t **st, FILE *fp);
 
@@ -726,6 +716,10 @@ NRSC5_API int nrsc5_open_file(nrsc5_t **st, FILE *fp);
  * @param[out] st  handle for an `nrsc5_t`
  * @return 0 on success, nonzero on error
  *
+ * Other session options are initialized to defaults, e.g. mode to FM.
+ * This function does not create a worker thread, since processing is
+ * performed when the application makes subsequent `nrsc5_pipe_samples_*`
+ * function calls to provide input samples.
  */
 NRSC5_API int nrsc5_open_pipe(nrsc5_t **st);
 
@@ -735,6 +729,8 @@ NRSC5_API int nrsc5_open_pipe(nrsc5_t **st);
  * @param[in]  socket  the TCP socket with nrsc5 data
  * @return 0 on success, nonzero on error
  *
+ * Other session options are initialized to defaults, e.g. mode to FM.
+ * It creates (but does not start) a worker thread.
  */
 NRSC5_API int nrsc5_open_rtltcp(nrsc5_t **st, int socket);
 
@@ -748,14 +744,15 @@ NRSC5_API int nrsc5_open_rtltcp(nrsc5_t **st, int socket);
 NRSC5_API void nrsc5_close(nrsc5_t *st);
 
 /**
- * Signals the worker to *start* demodulation.
+ * Signals the worker thread to *start* demodulation.
  * @param[in] st  pointer to an `nrsc5_t` session object
  *
+ * All event callbacks will be issued from the worker thread.
  */
 NRSC5_API void nrsc5_start(nrsc5_t *st);
 
 /**
- * Signals the worker to *stop* demodulation.
+ * Signals the worker thread to *stop* demodulation.
  * @param[in] st  pointer to an `nrsc5_t` session object
  *
  * This function will block until the worker is stopped.
@@ -855,7 +852,17 @@ NRSC5_API int nrsc5_set_gain(nrsc5_t *st, float gain);
 NRSC5_API void nrsc5_set_auto_gain(nrsc5_t *st, int enabled);
 
 /**
- * Establish a callback function.
+ * Establish a callback function that will receive events.
+ *
+ * Notes:
+ * * Pointers provided to the callback function in the `nrsc5_event_t`
+ *   struct are only valid until the function returns. If an application
+ *   wishes to retain data for future use, it must copy it.
+ * * While stations send most data repeatedly, event callbacks only fire
+ *   when the underlying data changes. One exception is `NRSC5_EVENT_ID3`,
+ *   which fires every time an ID3 tag is received, even if it is the same
+ *   as the previous one. However, this behaviour may change in the future
+ *   and applications should not depend on ID3 events being repeated.
  *
  * @param[in] st  pointer to an `nrsc5_t` session object
  * @param[in] callback  pointer to an event handling function of two arguments
@@ -873,6 +880,7 @@ NRSC5_API void nrsc5_set_callback(nrsc5_t *st, nrsc5_callback_t callback, void *
  * @see NRSC5_SAMPLE_RATE_CU8 for required sample rate
  * @return 0 on success, nonzero on error
  *
+ * All event callbacks will be issued from the current thread.
  */
 NRSC5_API int nrsc5_pipe_samples_cu8(nrsc5_t *st, const uint8_t *samples, unsigned int length);
 
@@ -885,6 +893,7 @@ NRSC5_API int nrsc5_pipe_samples_cu8(nrsc5_t *st, const uint8_t *samples, unsign
  * @see NRSC5_SAMPLE_RATE_NATIVE_FM & NRSC5_SAMPLE_RATE_NATIVE_AM for required sample rate
  * @return 0 on success, nonzero on error
  *
+ * All event callbacks will be issued from the current thread.
  */
 NRSC5_API int nrsc5_pipe_samples_cs16(nrsc5_t *st, const int16_t *samples, unsigned int length);
 
@@ -897,6 +906,7 @@ NRSC5_API int nrsc5_pipe_samples_cs16(nrsc5_t *st, const int16_t *samples, unsig
  * @see NRSC5_SAMPLE_RATE_NATIVE_FM & NRSC5_SAMPLE_RATE_NATIVE_AM for required sample rate
  * @return 0 on success, nonzero on error
  *
+ * All event callbacks will be issued from the current thread.
  */
 NRSC5_API int nrsc5_pipe_samples_cf32(nrsc5_t *st, const float *samples, unsigned int length);
 

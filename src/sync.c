@@ -634,22 +634,22 @@ void sync_process_am(sync_t *st)
         }
     }
 
-    if (st->input->sync_state == SYNC_STATE_COARSE && st->cfo_wait == 0)
-    {
-        offset = find_ref_am(st, CENTER_AM + REF_INDEX_AM);
-        if (offset > 0)
-        {
-            acquire_keep_extra(&st->input->acq, ((BLKSZ - offset) % BLKSZ) * FFTCP_AM);
-            st->cfo_wait = 8;
-        }
-    }
-    else
-    {
-        st->cfo_wait--;
-    }
-
     if (st->input->sync_state == SYNC_STATE_COARSE)
     {
+        if (st->cfo_wait == 0)
+        {
+            offset = find_ref_am(st, CENTER_AM + REF_INDEX_AM);
+            if (offset > 0)
+            {
+                acquire_keep_extra(&st->input->acq, ((BLKSZ - offset) % BLKSZ) * FFTCP_AM);
+                st->cfo_wait = 8;
+            }
+        }
+        else
+        {
+            st->cfo_wait--;
+        }
+
         int bc = find_block_am(st, CENTER_AM + REF_INDEX_AM);
 
         if (bc == -1)

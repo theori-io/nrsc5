@@ -15,6 +15,7 @@
 #define LOT_FRAGMENT_SIZE 256
 #define MAX_FILE_BYTES 65536
 #define MAX_LOT_FRAGMENTS (MAX_FILE_BYTES / LOT_FRAGMENT_SIZE)
+#define MAX_AUDIO_PACKET_LEN 2048
 
 enum
 {
@@ -104,7 +105,7 @@ typedef struct
 typedef struct
 {
     unsigned int size;
-    uint8_t data[MAX_PDU_LEN];
+    uint8_t data[MAX_AUDIO_PACKET_LEN];
     unsigned int flags;
     unsigned int shape;
 } packet_t;

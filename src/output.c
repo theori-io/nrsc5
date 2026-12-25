@@ -62,8 +62,17 @@ void output_push(output_t *st, const packet_ref_t* ref)
 
         if (is_crc_ok(pkt))
         {
-            memcpy(pkt->data + pkt->size, ref->data, ref->size);
-            pkt->size += ref->size;
+            if (ref->size <= sizeof(pkt->data) - pkt->size)
+            {
+                memcpy(pkt->data + pkt->size, ref->data, ref->size);
+                pkt->size += ref->size;
+            }
+            else
+            {
+                log_warn("Audio packet exceeds maximum size: %u + %u > %zu",
+                         pkt->size, ref->size, sizeof(pkt->data));
+                pkt->size = 0;
+            }
         }
         else
         {
@@ -80,8 +89,17 @@ void output_push(output_t *st, const packet_ref_t* ref)
 
         if (is_crc_ok(pkt))
         {
-            memcpy(pkt->data, ref->data, ref->size);
-            pkt->size = ref->size;
+            if (ref->size <= sizeof(pkt->data))
+            {
+                memcpy(pkt->data, ref->data, ref->size);
+                pkt->size = ref->size;
+            }
+            else
+            {
+                log_warn("Audio packet exceeds maximum size: %u > %zu",
+                         ref->size, sizeof(pkt->data));
+                pkt->size = 0;
+            }
         }
         else
         {

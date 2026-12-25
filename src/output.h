@@ -9,7 +9,6 @@
 #include <neaacdec.h>
 #endif
 
-#define AUDIO_FRAME_BYTES 8192
 #define MAX_SIG_SERVICES 16
 #define MAX_SIG_COMPONENTS 8
 #define MAX_LOT_FILES 12

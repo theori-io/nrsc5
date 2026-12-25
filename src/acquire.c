@@ -22,8 +22,6 @@
 #include "private.h"
 
 #define FILTER_DELAY 15
-#define DECIMATION_FACTOR_FM 2
-#define DECIMATION_FACTOR_AM 32
 
 static float filter_taps_fm[] = {
     -0.000685643230099231,
